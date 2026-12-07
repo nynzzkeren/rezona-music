@@ -3,10 +3,11 @@ import 'package:flutter/material.dart';
 
 import '../../../../data/repositories/anime_repository.dart';
 import '../../../../data/repositories/key_vault_repository.dart';
+import '../../../../data/services/active_playback_manager.dart';
+import '../../../../data/services/offline_download_service.dart';
 import '../../../../domain/models/anime_models.dart';
 import '../../../core/theme/liquid_glass_theme.dart';
 import '../../../core/widgets/liquid_glass_widgets.dart';
-import '../../player/views/anime_player_screen.dart';
 import '../../vault/views/key_vault_screen.dart';
 
 class AnimeDetailScreen extends StatefulWidget {
@@ -15,11 +16,15 @@ class AnimeDetailScreen extends StatefulWidget {
     required this.initialSeries,
     required this.animeRepo,
     required this.keyVault,
+    required this.playbackManager,
+    required this.downloadService,
   });
 
   final AnimeSeries initialSeries;
   final AnimeRepository animeRepo;
   final KeyVaultRepository keyVault;
+  final ActivePlaybackManager playbackManager;
+  final OfflineDownloadService downloadService;
 
   @override
   State<AnimeDetailScreen> createState() => _AnimeDetailScreenState();
@@ -67,54 +72,52 @@ class _AnimeDetailScreenState extends State<AnimeDetailScreen> {
   }
 
   Future<void> _handleWatchEpisode(AnimeEpisode ep) async {
-    final outcome = await widget.keyVault.unlockEpisode(_series.id, ep.episode);
-    if (!mounted) return;
+    final isOffline = widget.downloadService.isDownloaded(_series.id, ep.episode);
+    if (!isOffline) {
+      final outcome = await widget.keyVault.unlockEpisode(_series.id, ep.episode);
+      if (!mounted) return;
 
-    if (!outcome.canWatch) {
-      await showKeyVaultBottomSheet(
-        context: context,
-        keyVault: widget.keyVault,
-        reasonMessage:
-            'Key kamu habis! Nonton 1 iklan dapat +5 Key, atau 2 iklan dapat +7 Key (+ Bonus 3 Episode setiap pakai Key).',
-      );
-      return;
-    }
+      if (!outcome.canWatch) {
+        await showKeyVaultBottomSheet(
+          context: context,
+          keyVault: widget.keyVault,
+          reasonMessage:
+              'Key kamu habis. Tonton 1 iklan dapat +5 Key, atau 2 iklan dapat +7 Key (+ Bonus 3 Episode setiap pakai Key).',
+        );
+        return;
+      }
 
-    if (outcome.status == UnlockEpisodeStatus.unlockedWithKeyPlusBonus) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          backgroundColor: LiquidGlassColors.slateSurface,
-          content: Text(
-            '🔑 1 Key terpakai! Kamu otomatis dapat +3 Bonus Episode Gratis 🎁',
-            style: TextStyle(color: LiquidGlassColors.emeraldBonus, fontWeight: FontWeight.w800),
+      if (outcome.status == UnlockEpisodeStatus.unlockedWithKeyPlusBonus) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            backgroundColor: LiquidGlassColors.slateSurface,
+            content: Text(
+              '1 Key terpakai — Bonus 3 Episode Gratis otomatis aktif.',
+              style: TextStyle(color: LiquidGlassColors.emeraldBonus, fontWeight: FontWeight.w800),
+            ),
           ),
-        ),
-      );
-    } else if (outcome.status == UnlockEpisodeStatus.unlockedWithBonus) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          backgroundColor: LiquidGlassColors.slateSurface,
-          content: Text(
-            '🎁 Terbuka pakai Bonus Gratis! Sisa bonus: ${outcome.remainingBonusEpisodes} episode.',
-            style: const TextStyle(color: LiquidGlassColors.emeraldBonus, fontWeight: FontWeight.w700),
+        );
+      } else if (outcome.status == UnlockEpisodeStatus.unlockedWithBonus) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: LiquidGlassColors.slateSurface,
+            content: Text(
+              'Terbuka pakai Bonus Gratis. Sisa bonus: ${outcome.remainingBonusEpisodes} episode.',
+              style: const TextStyle(color: LiquidGlassColors.emeraldBonus, fontWeight: FontWeight.w700),
+            ),
           ),
-        ),
-      );
+        );
+      }
     }
 
     await widget.animeRepo.recordWatchHistory(_series, ep.episode);
     if (!mounted) return;
 
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => AnimePlayerScreen(
-          series: _series,
-          episodes: _episodes,
-          initialEpisode: ep,
-          animeRepo: widget.animeRepo,
-          keyVault: widget.keyVault,
-        ),
-      ),
+    // Open in root ActivePlaybackManager so video NEVER closes when navigating back to Home!
+    await widget.playbackManager.openEpisode(
+      series: _series,
+      episodes: _episodes,
+      episode: ep,
     );
   }
 
@@ -261,7 +264,7 @@ class _AnimeDetailScreenState extends State<AnimeDetailScreen> {
 
             // Genres + Synopsis + Episodes
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(18, 12, 18, 40),
+              padding: const EdgeInsets.fromLTRB(18, 12, 18, 120),
               sliver: SliverList(
                 delegate: SliverChildListDelegate([
                   if (_series.genres.isNotEmpty) ...[
@@ -378,12 +381,14 @@ class _AnimeDetailScreenState extends State<AnimeDetailScreen> {
                     )
                   else
                     ListenableBuilder(
-                      listenable: widget.keyVault,
+                      listenable: Listenable.merge([widget.keyVault, widget.downloadService]),
                       builder: (context, _) {
                         return Column(
                           children: _episodes.map((ep) {
                             final unlocked = widget.keyVault.isEpisodeUnlocked(_series.id, ep.episode);
+                            final downloaded = widget.downloadService.isDownloaded(_series.id, ep.episode);
                             final hasBonus = widget.keyVault.bonusEpisodes > 0;
+                            final savedMs = widget.animeRepo.getSavedPositionMs(_series.id, ep.episode);
                             return Padding(
                               padding: const EdgeInsets.only(bottom: 10),
                               child: LiquidGlassCard(
@@ -414,7 +419,9 @@ class _AnimeDetailScreenState extends State<AnimeDetailScreen> {
                                                   color: Colors.black.withValues(alpha: 0.6),
                                                 ),
                                                 child: Icon(
-                                                  unlocked ? Icons.play_arrow_rounded : Icons.lock_open_rounded,
+                                                  (unlocked || downloaded)
+                                                      ? Icons.play_arrow_rounded
+                                                      : Icons.lock_open_rounded,
                                                   color: LiquidGlassColors.pureWhite,
                                                   size: 18,
                                                 ),
@@ -439,12 +446,17 @@ class _AnimeDetailScreenState extends State<AnimeDetailScreen> {
                                           ),
                                           const SizedBox(height: 3),
                                           Text(
-                                            ep.streams.isNotEmpty
-                                                ? ep.streams.map((s) => s.resolution).join(' · ')
-                                                : 'Sub Indo HD',
-                                            style: const TextStyle(
-                                              color: LiquidGlassColors.smokySilver,
+                                            savedMs > 5000
+                                                ? 'Lanjutkan dari ${(savedMs ~/ 60000).toString().padLeft(2, "0")}:${((savedMs ~/ 1000) % 60).toString().padLeft(2, "0")}'
+                                                : (ep.streams.isNotEmpty
+                                                    ? ep.streams.map((s) => s.resolution).join(' · ')
+                                                    : 'Sub Indo HD'),
+                                            style: TextStyle(
+                                              color: savedMs > 5000
+                                                  ? LiquidGlassColors.cyanPrism
+                                                  : LiquidGlassColors.smokySilver,
                                               fontSize: 11.5,
+                                              fontWeight: savedMs > 5000 ? FontWeight.w700 : FontWeight.w400,
                                             ),
                                           ),
                                         ],
@@ -453,32 +465,40 @@ class _AnimeDetailScreenState extends State<AnimeDetailScreen> {
                                     Container(
                                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                                       decoration: BoxDecoration(
-                                        color: unlocked
-                                            ? LiquidGlassColors.cyanPrism.withValues(alpha: 0.16)
-                                            : hasBonus
-                                                ? LiquidGlassColors.emeraldBonus.withValues(alpha: 0.16)
-                                                : LiquidGlassColors.amberKey.withValues(alpha: 0.16),
+                                        color: downloaded
+                                            ? LiquidGlassColors.emeraldBonus.withValues(alpha: 0.16)
+                                            : unlocked
+                                                ? LiquidGlassColors.cyanPrism.withValues(alpha: 0.16)
+                                                : hasBonus
+                                                    ? LiquidGlassColors.emeraldBonus.withValues(alpha: 0.16)
+                                                    : LiquidGlassColors.amberKey.withValues(alpha: 0.16),
                                         borderRadius: BorderRadius.circular(14),
                                         border: Border.all(
-                                          color: unlocked
-                                              ? LiquidGlassColors.cyanPrism.withValues(alpha: 0.5)
-                                              : hasBonus
-                                                  ? LiquidGlassColors.emeraldBonus.withValues(alpha: 0.5)
-                                                  : LiquidGlassColors.amberKey.withValues(alpha: 0.5),
+                                          color: downloaded
+                                              ? LiquidGlassColors.emeraldBonus.withValues(alpha: 0.55)
+                                              : unlocked
+                                                  ? LiquidGlassColors.cyanPrism.withValues(alpha: 0.5)
+                                                  : hasBonus
+                                                      ? LiquidGlassColors.emeraldBonus.withValues(alpha: 0.5)
+                                                      : LiquidGlassColors.amberKey.withValues(alpha: 0.5),
                                         ),
                                       ),
                                       child: Text(
-                                        unlocked
-                                            ? 'TERBUKA'
-                                            : hasBonus
-                                                ? 'BONUS'
-                                                : '1 KEY',
+                                        downloaded
+                                            ? 'OFFLINE'
+                                            : unlocked
+                                                ? 'TERBUKA'
+                                                : hasBonus
+                                                    ? 'BONUS'
+                                                    : '1 KEY',
                                         style: TextStyle(
-                                          color: unlocked
-                                              ? LiquidGlassColors.cyanPrism
-                                              : hasBonus
-                                                  ? LiquidGlassColors.emeraldBonus
-                                                  : LiquidGlassColors.amberKey,
+                                          color: downloaded
+                                              ? LiquidGlassColors.emeraldBonus
+                                              : unlocked
+                                                  ? LiquidGlassColors.cyanPrism
+                                                  : hasBonus
+                                                      ? LiquidGlassColors.emeraldBonus
+                                                      : LiquidGlassColors.amberKey,
                                           fontSize: 10.5,
                                           fontWeight: FontWeight.w800,
                                         ),

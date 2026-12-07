@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import '../../../../data/repositories/anime_repository.dart';
 import '../../../../data/repositories/key_vault_repository.dart';
+import '../../../../data/services/active_playback_manager.dart';
+import '../../../../data/services/offline_download_service.dart';
 import '../../../../domain/models/anime_models.dart';
 import '../../../core/theme/liquid_glass_theme.dart';
 import '../../../core/widgets/liquid_glass_widgets.dart';
@@ -14,10 +16,14 @@ class ExploreScreen extends StatefulWidget {
     super.key,
     required this.animeRepo,
     required this.keyVault,
+    required this.playbackManager,
+    required this.downloadService,
   });
 
   final AnimeRepository animeRepo;
   final KeyVaultRepository keyVault;
+  final ActivePlaybackManager playbackManager;
+  final OfflineDownloadService downloadService;
 
   @override
   State<ExploreScreen> createState() => _ExploreScreenState();
@@ -83,7 +89,6 @@ class _ExploreScreenState extends State<ExploreScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Header + Search Input
           Padding(
             padding: const EdgeInsets.fromLTRB(18, 14, 18, 10),
             child: Column(
@@ -132,7 +137,6 @@ class _ExploreScreenState extends State<ExploreScreen> {
             ),
           ),
 
-          // Genre Filter Chips
           SizedBox(
             height: 40,
             child: ListView.separated(
@@ -181,7 +185,6 @@ class _ExploreScreenState extends State<ExploreScreen> {
           ),
           const SizedBox(height: 12),
 
-          // Results Grid
           Expanded(
             child: _isLoading
                 ? const Center(
@@ -221,6 +224,8 @@ class _ExploreScreenState extends State<ExploreScreen> {
                                         initialSeries: anime,
                                         animeRepo: widget.animeRepo,
                                         keyVault: widget.keyVault,
+                                        playbackManager: widget.playbackManager,
+                                        downloadService: widget.downloadService,
                                       ),
                                     ),
                                   );

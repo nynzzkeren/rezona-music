@@ -6,202 +6,92 @@ import 'package:video_player/video_player.dart';
 
 import '../../../../data/repositories/anime_repository.dart';
 import '../../../../data/repositories/key_vault_repository.dart';
+import '../../../../data/services/active_playback_manager.dart';
+import '../../../../data/services/offline_download_service.dart';
 import '../../../../domain/models/anime_models.dart';
 import '../../../core/theme/liquid_glass_theme.dart';
 import '../../../core/widgets/liquid_glass_widgets.dart';
 import '../../vault/views/key_vault_screen.dart';
 
-enum _VideoFitMode { fit, fill }
-
-/// YouTube-Style Anime Watch Screen & Pro Video Player:
-/// - Portrait: 16:9 Player pinned at top + scrollable Title, Action Bar, Episode Grid, & Synopsis below.
-/// - Fullscreen Landscape: Edge-to-edge player with Double-Tap ±10s, Vertical Volume Swipe,
-///   Skip Opening (+85s), Screen Lock, Fit/Fill Zoom, Speed (0.5x–2.0x), Quality/Mirror Switcher, & Auto-Next.
-class AnimePlayerScreen extends StatefulWidget {
-  const AnimePlayerScreen({
+/// YouTube-Style Anime Watch Overlay driven by [ActivePlaybackManager].
+/// - Pressing Back or Minimize NEVER closes the video: it smoothly docks into
+///   the Draggable Floating Video Window + Top Dynamic Island!
+/// - Hold anywhere on the video for instant 2.0x Fast Forward (release to return to normal).
+/// - Subtitle settings sheet, Offline MP4 Download button, Quality/Mirror switcher,
+///   Double-Tap ±10s, Vertical Volume swipe, Fit/Fill zoom, Screen Lock, & Auto-Next.
+/// - Zero Skip OP / Skip Intro clutter.
+class AnimePlayerOverlay extends StatefulWidget {
+  const AnimePlayerOverlay({
     super.key,
-    required this.series,
-    required this.episodes,
-    required this.initialEpisode,
+    required this.playbackManager,
     required this.animeRepo,
     required this.keyVault,
+    required this.downloadService,
   });
 
-  final AnimeSeries series;
-  final List<AnimeEpisode> episodes;
-  final AnimeEpisode initialEpisode;
+  final ActivePlaybackManager playbackManager;
   final AnimeRepository animeRepo;
   final KeyVaultRepository keyVault;
+  final OfflineDownloadService downloadService;
 
   @override
-  State<AnimePlayerScreen> createState() => _AnimePlayerScreenState();
+  State<AnimePlayerOverlay> createState() => _AnimePlayerOverlayState();
 }
 
-class _AnimePlayerScreenState extends State<AnimePlayerScreen> {
-  late AnimeEpisode _currentEpisode;
-  VideoPlayerController? _controller;
-  AnimeStreamQuality? _selectedQuality;
-  AnimeStreamSource? _selectedSource;
-
-  bool _isInitializing = true;
+class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
   bool _showHud = true;
   bool _isFullscreen = false;
   bool _isLocked = false;
-  bool _autoNextEnabled = true;
   bool _synopsisExpanded = false;
-  double _playbackSpeed = 1.0;
-  double _volume = 1.0;
-  _VideoFitMode _fitMode = _VideoFitMode.fit;
 
-  String? _error;
   String? _seekFeedbackText;
   double? _activeVolumeHud;
   Timer? _hudTimer;
   Timer? _feedbackTimer;
-  bool _autoNextTriggered = false;
 
   @override
   void initState() {
     super.initState();
-    _currentEpisode = widget.initialEpisode;
-    _initEpisodeStreams(_currentEpisode);
+    widget.playbackManager.onEpisodeEndedAutoNext = _handleAutoNextEpisode;
+    _scheduleHideHud();
   }
 
-  Future<void> _initEpisodeStreams(AnimeEpisode ep) async {
-    _autoNextTriggered = false;
-    setState(() {
-      _isInitializing = true;
-      _error = null;
-    });
-
-    AnimeEpisode resolved = ep;
-    if (resolved.streams.isEmpty) {
-      try {
-        final refreshed = await widget.animeRepo.getEpisodesWithStreams(
-          widget.series.id,
-          forceRefresh: true,
-        );
-        final match = refreshed.cast<AnimeEpisode?>().firstWhere(
-              (item) => item != null && item.episode == ep.episode,
-              orElse: () => null,
-            );
-        if (match != null) resolved = match;
-      } catch (_) {}
+  @override
+  void dispose() {
+    if (widget.playbackManager.onEpisodeEndedAutoNext == _handleAutoNextEpisode) {
+      widget.playbackManager.onEpisodeEndedAutoNext = null;
     }
-
-    if (resolved.streams.isEmpty) {
-      if (!mounted) return;
-      setState(() {
-        _isInitializing = false;
-        _error = 'Link video belum tersedia untuk Episode ${resolved.episode}.';
-      });
-      return;
-    }
-
-    final preferredQuality = resolved.streams.firstWhere(
-      (q) => q.resolution.contains('720') || q.resolution.contains('480'),
-      orElse: () => resolved.streams.first,
-    );
-    final preferredSource = preferredQuality.sources.firstWhere(
-      (s) => s.url.contains('animekita') || s.url.endsWith('.mp4'),
-      orElse: () => preferredQuality.sources.first,
-    );
-
-    _currentEpisode = resolved;
-    _selectedQuality = preferredQuality;
-    _selectedSource = preferredSource;
-
-    await _startVideoSource(preferredSource);
+    _hudTimer?.cancel();
+    _feedbackTimer?.cancel();
+    _restorePortraitSystemUi();
+    super.dispose();
   }
 
-  Future<void> _startVideoSource(AnimeStreamSource source, {Duration? resumeAt}) async {
-    final old = _controller;
-    _controller = null;
-    old?.removeListener(_onPlayerTick);
-    await old?.dispose();
-
-    setState(() {
-      _isInitializing = true;
-      _error = null;
-      _selectedSource = source;
-    });
-
-    try {
-      final ctrl = VideoPlayerController.networkUrl(
-        Uri.parse(source.url),
-        httpHeaders: const {
-          'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0',
-        },
-      );
-      await ctrl.initialize();
-      await ctrl.setPlaybackSpeed(_playbackSpeed);
-      await ctrl.setVolume(_volume);
-      if (resumeAt != null && resumeAt < ctrl.value.duration) {
-        await ctrl.seekTo(resumeAt);
-      }
-      await ctrl.play();
-      ctrl.addListener(_onPlayerTick);
-      if (!mounted) {
-        await ctrl.dispose();
-        return;
-      }
-      setState(() {
-        _controller = ctrl;
-        _isInitializing = false;
-      });
-      _scheduleHideHud();
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _isInitializing = false;
-        _error = 'Gagal memutar server ${source.serverLabel}. Coba ganti server/resolusi.';
-      });
-    }
-  }
-
-  void _onPlayerTick() {
-    if (!mounted) return;
-    final ctrl = _controller;
-    if (ctrl != null && ctrl.value.isInitialized) {
-      final dur = ctrl.value.duration;
-      final pos = ctrl.value.position;
-      if (_autoNextEnabled &&
-          !_autoNextTriggered &&
-          dur.inSeconds > 15 &&
-          pos >= dur - const Duration(milliseconds: 500)) {
-        _autoNextTriggered = true;
-        _switchToNextEpisode();
-      }
-    }
-    setState(() {});
+  void _restorePortraitSystemUi() {
+    SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   }
 
   void _scheduleHideHud() {
     _hudTimer?.cancel();
     _hudTimer = Timer(const Duration(seconds: 4), () {
-      if (mounted && (_controller?.value.isPlaying ?? false)) {
+      if (mounted && widget.playbackManager.isPlaying && !widget.playbackManager.isHolding2x) {
         setState(() => _showHud = false);
       }
     });
   }
 
-  void _flashSeekFeedback(String text) {
+  void _flashFeedback(String text) {
     _feedbackTimer?.cancel();
     setState(() => _seekFeedbackText = text);
-    _feedbackTimer = Timer(const Duration(milliseconds: 850), () {
+    _feedbackTimer = Timer(const Duration(milliseconds: 900), () {
       if (mounted) setState(() => _seekFeedbackText = null);
     });
   }
 
   void _seekRelative(int seconds) {
-    final ctrl = _controller;
-    if (ctrl == null || !ctrl.value.isInitialized) return;
-    final target = ctrl.value.position + Duration(seconds: seconds);
-    final clamped = target < Duration.zero
-        ? Duration.zero
-        : (target > ctrl.value.duration ? ctrl.value.duration : target);
-    ctrl.seekTo(clamped);
-    _flashSeekFeedback(seconds > 0 ? '+${seconds}s' : '${seconds}s');
+    widget.playbackManager.seekRelative(seconds);
+    _flashFeedback(seconds > 0 ? '+${seconds}s' : '${seconds}s');
     _scheduleHideHud();
   }
 
@@ -214,58 +104,126 @@ class _AnimePlayerScreenState extends State<AnimePlayerScreen> {
       ]);
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     } else {
-      SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
-      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      _restorePortraitSystemUi();
     }
   }
 
-  Future<void> _selectEpisode(AnimeEpisode ep) async {
-    if (ep.episode == _currentEpisode.episode) return;
-    final outcome = await widget.keyVault.unlockEpisode(widget.series.id, ep.episode);
-    if (!mounted) return;
+  void _handleMinimizeToHome() {
+    if (_isFullscreen) {
+      _toggleFullscreen();
+      return;
+    }
+    _restorePortraitSystemUi();
+    widget.playbackManager.minimizeToFloatingWindow();
+  }
 
-    if (!outcome.canWatch) {
-      _controller?.pause();
-      await showKeyVaultBottomSheet(
-        context: context,
-        keyVault: widget.keyVault,
-        reasonMessage:
-            'Key habis untuk Episode ${ep.episode}. Tonton 1 iklan (+5 Key) atau 2 iklan (+7 Key).',
-      );
+  Future<void> _selectEpisode(AnimeEpisode ep) async {
+    final pm = widget.playbackManager;
+    final series = pm.series;
+    final current = pm.currentEpisode;
+    if (series == null || current == null || ep.episode == current.episode) return;
+
+    // Offline downloaded episodes can always be played right away
+    final isOffline = widget.downloadService.isDownloaded(series.id, ep.episode);
+    if (!isOffline) {
+      final outcome = await widget.keyVault.unlockEpisode(series.id, ep.episode);
+      if (!mounted) return;
+
+      if (!outcome.canWatch) {
+        pm.controller?.pause();
+        await showKeyVaultBottomSheet(
+          context: context,
+          keyVault: widget.keyVault,
+          reasonMessage:
+              'Key habis untuk Episode ${ep.episode}. Tonton 1 iklan (+5 Key) atau 2 iklan (+7 Key).',
+        );
+        return;
+      }
+
+      if (outcome.status == UnlockEpisodeStatus.unlockedWithKeyPlusBonus) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            backgroundColor: LiquidGlassColors.slateSurface,
+            content: Text(
+              '1 Key terpakai — Bonus 3 Episode Gratis aktif.',
+              style: TextStyle(color: LiquidGlassColors.emeraldBonus, fontWeight: FontWeight.w700),
+            ),
+          ),
+        );
+      }
+    }
+
+    await pm.openEpisode(
+      series: series,
+      episodes: pm.episodes,
+      episode: ep,
+    );
+  }
+
+  Future<void> _handleAutoNextEpisode() async {
+    final pm = widget.playbackManager;
+    final current = pm.currentEpisode;
+    if (current == null) return;
+    final idx = pm.episodes.indexWhere((e) => e.episode == current.episode);
+    if (idx < 0 || idx + 1 >= pm.episodes.length) return;
+    await _selectEpisode(pm.episodes[idx + 1]);
+  }
+
+  Future<void> _startOfflineDownload() async {
+    final pm = widget.playbackManager;
+    final series = pm.series;
+    final ep = pm.currentEpisode;
+    final source = pm.selectedSource;
+    if (series == null || ep == null) return;
+
+    if (widget.downloadService.isDownloaded(series.id, ep.episode)) {
+      _flashFeedback('Sudah tersimpan offline');
       return;
     }
 
-    if (outcome.status == UnlockEpisodeStatus.unlockedWithKeyPlusBonus) {
+    if (source == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           backgroundColor: LiquidGlassColors.slateSurface,
           content: Text(
-            '1 Key terpakai — Bonus 3 Episode Gratis aktif.',
-            style: TextStyle(color: LiquidGlassColors.emeraldBonus, fontWeight: FontWeight.w700),
+            'Tunggu video selesai dimuat sebelum download offline.',
+            style: TextStyle(color: Colors.white),
           ),
         ),
       );
+      return;
     }
 
-    await widget.animeRepo.recordWatchHistory(widget.series, ep.episode);
-    await _initEpisodeStreams(ep);
-  }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: LiquidGlassColors.slateSurface,
+        content: Text(
+          'Mengunduh Episode ${ep.episode} (${source.resolution}) untuk nonton offline...',
+          style: const TextStyle(color: LiquidGlassColors.cyanPrism, fontWeight: FontWeight.w700),
+        ),
+      ),
+    );
 
-  Future<void> _switchToNextEpisode() async {
-    final idx = widget.episodes.indexWhere((e) => e.episode == _currentEpisode.episode);
-    if (idx < 0 || idx + 1 >= widget.episodes.length) return;
-    await _selectEpisode(widget.episodes[idx + 1]);
-  }
-
-  @override
-  void dispose() {
-    _hudTimer?.cancel();
-    _feedbackTimer?.cancel();
-    _controller?.removeListener(_onPlayerTick);
-    _controller?.dispose();
-    SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-    super.dispose();
+    final ok = await widget.downloadService.downloadEpisode(
+      series: series,
+      episodeNumber: ep.episode,
+      source: source,
+    );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: LiquidGlassColors.slateSurface,
+        content: Text(
+          ok
+              ? 'Episode ${ep.episode} tersimpan di Koleksi > Unduhan Offline.'
+              : 'Gagal mengunduh Episode ${ep.episode}. Coba ganti server dulu.',
+          style: TextStyle(
+            color: ok ? LiquidGlassColors.emeraldBonus : LiquidGlassColors.roseAlert,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+    );
   }
 
   String _formatDuration(Duration d) {
@@ -274,11 +232,13 @@ class _AnimePlayerScreenState extends State<AnimePlayerScreen> {
     return d.inHours > 0 ? '${d.inHours}:$m:$s' : '$m:$s';
   }
 
-  Widget _buildVideoStage() {
-    final ctrl = _controller;
+  Widget _buildVideoStage(ActivePlaybackManager pm) {
+    final ctrl = pm.controller;
     final pos = ctrl?.value.position ?? Duration.zero;
     final dur = ctrl?.value.duration ?? Duration.zero;
-    final playing = ctrl?.value.isPlaying ?? false;
+    final playing = pm.isPlaying;
+    final series = pm.series;
+    final ep = pm.currentEpisode;
 
     return Container(
       color: Colors.black,
@@ -295,12 +255,18 @@ class _AnimePlayerScreenState extends State<AnimePlayerScreen> {
               final isRight = details.localPosition.dx > constraints.maxWidth * 0.5;
               _seekRelative(isRight ? 10 : -10);
             },
+            onLongPressStart: (_) {
+              if (_isLocked) return;
+              pm.setHold2xSpeed(true);
+            },
+            onLongPressEnd: (_) {
+              pm.setHold2xSpeed(false);
+            },
             onVerticalDragUpdate: (details) {
               if (_isLocked || ctrl == null) return;
               final delta = -details.delta.dy / 160.0;
-              final nextVol = (_volume + delta).clamp(0.0, 1.0);
-              _volume = nextVol;
-              ctrl.setVolume(nextVol);
+              final nextVol = (pm.volume + delta).clamp(0.0, 1.0);
+              pm.setVolume(nextVol);
               setState(() => _activeVolumeHud = nextVol);
             },
             onVerticalDragEnd: (_) {
@@ -309,12 +275,12 @@ class _AnimePlayerScreenState extends State<AnimePlayerScreen> {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                // Actual Video Surface with Fit / Fill Zoom Mode
-                if (_isInitializing)
+                // 1. Video Surface
+                if (pm.isInitializing)
                   const Center(
                     child: CircularProgressIndicator(color: LiquidGlassColors.cyanPrism),
                   )
-                else if (_error != null)
+                else if (pm.error != null)
                   Center(
                     child: Padding(
                       padding: const EdgeInsets.all(20),
@@ -322,7 +288,7 @@ class _AnimePlayerScreenState extends State<AnimePlayerScreen> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(
-                            _error!,
+                            pm.error!,
                             textAlign: TextAlign.center,
                             style: const TextStyle(color: Colors.white, fontSize: 13),
                           ),
@@ -338,7 +304,7 @@ class _AnimePlayerScreenState extends State<AnimePlayerScreen> {
                 else if (ctrl != null && ctrl.value.isInitialized)
                   ClipRect(
                     child: FittedBox(
-                      fit: _fitMode == _VideoFitMode.fill ? BoxFit.cover : BoxFit.contain,
+                      fit: pm.fitMode == VideoFitMode.fill ? BoxFit.cover : BoxFit.contain,
                       child: SizedBox(
                         width: ctrl.value.size.width,
                         height: ctrl.value.size.height,
@@ -347,13 +313,72 @@ class _AnimePlayerScreenState extends State<AnimePlayerScreen> {
                     ),
                   ),
 
-                // Double-Tap Seek Feedback Badge
+                // 2. Hold-for-2x Speed Top-Center Indicator Pill
+                if (pm.isHolding2x)
+                  Positioned(
+                    top: 14,
+                    left: 0,
+                    right: 0,
+                    child: Center(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.78),
+                          borderRadius: BorderRadius.circular(99),
+                          border: Border.all(color: LiquidGlassColors.cyanPrism.withValues(alpha: 0.8)),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.fast_forward_rounded, color: LiquidGlassColors.cyanPrism, size: 16),
+                            SizedBox(width: 6),
+                            Text(
+                              '2.0x Fast Forward',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+
+                // 3. Subtle Subtitle Status / Resume Pill (when HUD hidden or resumed)
+                if (!pm.isHolding2x && pm.resumedNotice != null && _showHud)
+                  Positioned(
+                    top: 46,
+                    left: 0,
+                    right: 0,
+                    child: Center(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.65),
+                          borderRadius: BorderRadius.circular(99),
+                          border: Border.all(color: Colors.white24),
+                        ),
+                        child: Text(
+                          pm.resumedNotice!,
+                          style: const TextStyle(
+                            color: LiquidGlassColors.cyanPrism,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+
+                // 4. Double-Tap Seek Feedback Badge
                 if (_seekFeedbackText != null)
                   Center(
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
                       decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.68),
+                        color: Colors.black.withValues(alpha: 0.7),
                         borderRadius: BorderRadius.circular(24),
                         border: Border.all(color: Colors.white24),
                       ),
@@ -368,7 +393,7 @@ class _AnimePlayerScreenState extends State<AnimePlayerScreen> {
                     ),
                   ),
 
-                // Vertical Swipe Volume HUD Pill
+                // 5. Vertical Swipe Volume HUD Pill
                 if (_activeVolumeHud != null)
                   Center(
                     child: Container(
@@ -392,7 +417,7 @@ class _AnimePlayerScreenState extends State<AnimePlayerScreen> {
                     ),
                   ),
 
-                // Locked Screen Minimal Unlock Button
+                // 6. Locked Screen Unlock Pill
                 if (_showHud && _isLocked)
                   Positioned(
                     left: 16,
@@ -408,14 +433,17 @@ class _AnimePlayerScreenState extends State<AnimePlayerScreen> {
                         children: [
                           Icon(Icons.lock_open_rounded, color: Colors.white, size: 15),
                           SizedBox(width: 6),
-                          Text('Buka Kunci', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700)),
+                          Text(
+                            'Buka Kunci',
+                            style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700),
+                          ),
                         ],
                       ),
                     ),
                   ),
 
-                // Main Video Controls HUD
-                if (_showHud && !_isLocked)
+                // 7. Main Video Controls HUD (NO Skip OP / Skip Intro!)
+                if (_showHud && !_isLocked && !pm.isHolding2x)
                   Container(
                     decoration: BoxDecoration(
                       gradient: LinearGradient(
@@ -431,28 +459,25 @@ class _AnimePlayerScreenState extends State<AnimePlayerScreen> {
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        // Top Video Overlay Bar
+                        // Top Video Overlay Bar (Minimize to Floating Window, Title, Subtitle, Lock, Zoom, Quality)
                         Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
                           child: Row(
                             children: [
                               IconButton(
                                 icon: Icon(
-                                  _isFullscreen ? Icons.keyboard_arrow_down_rounded : Icons.arrow_back_ios_new_rounded,
+                                  _isFullscreen
+                                      ? Icons.keyboard_arrow_down_rounded
+                                      : Icons.keyboard_arrow_down_rounded,
                                   color: Colors.white,
-                                  size: 20,
+                                  size: 26,
                                 ),
-                                onPressed: () {
-                                  if (_isFullscreen) {
-                                    _toggleFullscreen();
-                                  } else {
-                                    Navigator.of(context).pop();
-                                  }
-                                },
+                                tooltip: _isFullscreen ? 'Keluar Fullscreen' : 'Kecilkan ke Layar Melayang',
+                                onPressed: _handleMinimizeToHome,
                               ),
                               Expanded(
                                 child: Text(
-                                  'Ep ${_currentEpisode.episode} · ${widget.series.title}',
+                                  'Ep ${ep?.episode ?? ""} · ${series?.title ?? ""}',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
@@ -463,13 +488,24 @@ class _AnimePlayerScreenState extends State<AnimePlayerScreen> {
                                 ),
                               ),
                               IconButton(
+                                icon: Icon(
+                                  Icons.subtitles_rounded,
+                                  color: pm.subtitleOverlayEnabled
+                                      ? LiquidGlassColors.cyanPrism
+                                      : Colors.white70,
+                                  size: 20,
+                                ),
+                                tooltip: 'Pengaturan Subtitle',
+                                onPressed: _showSubtitleSheet,
+                              ),
+                              IconButton(
                                 icon: const Icon(Icons.lock_outline_rounded, color: Colors.white, size: 19),
                                 tooltip: 'Kunci Layar',
                                 onPressed: () => setState(() => _isLocked = true),
                               ),
                               IconButton(
                                 icon: Icon(
-                                  _fitMode == _VideoFitMode.fill
+                                  pm.fitMode == VideoFitMode.fill
                                       ? Icons.fit_screen_rounded
                                       : Icons.aspect_ratio_rounded,
                                   color: Colors.white,
@@ -477,12 +513,8 @@ class _AnimePlayerScreenState extends State<AnimePlayerScreen> {
                                 ),
                                 tooltip: 'Zoom Fit / Fill',
                                 onPressed: () {
-                                  setState(() {
-                                    _fitMode = _fitMode == _VideoFitMode.fit
-                                        ? _VideoFitMode.fill
-                                        : _VideoFitMode.fit;
-                                  });
-                                  _flashSeekFeedback(_fitMode == _VideoFitMode.fill ? 'Zoom Fill' : 'Normal Fit');
+                                  pm.toggleFitMode();
+                                  _flashFeedback(pm.fitMode == VideoFitMode.fill ? 'Zoom Fill' : 'Normal Fit');
                                 },
                               ),
                               LiquidGlassPill(
@@ -490,7 +522,9 @@ class _AnimePlayerScreenState extends State<AnimePlayerScreen> {
                                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                                 onTap: _showQualityPicker,
                                 child: Text(
-                                  _selectedQuality?.resolution ?? 'HD',
+                                  pm.isPlayingOffline
+                                      ? 'OFFLINE'
+                                      : (pm.selectedQuality?.resolution ?? 'HD'),
                                   style: const TextStyle(
                                     color: Colors.white,
                                     fontSize: 11,
@@ -514,12 +548,8 @@ class _AnimePlayerScreenState extends State<AnimePlayerScreen> {
                               const SizedBox(width: 24),
                               GestureDetector(
                                 onTap: () {
-                                  if (playing) {
-                                    ctrl.pause();
-                                  } else {
-                                    ctrl.play();
-                                    _scheduleHideHud();
-                                  }
+                                  pm.togglePlayPause();
+                                  if (pm.isPlaying) _scheduleHideHud();
                                 },
                                 child: Container(
                                   width: 52,
@@ -544,14 +574,11 @@ class _AnimePlayerScreenState extends State<AnimePlayerScreen> {
                             ],
                           ),
 
-                        // Bottom Progress + Skip OP +85s + Speed + Fullscreen
+                        // Bottom Progress + Fullscreen (Clean, no Skip OP!)
                         Padding(
                           padding: const EdgeInsets.fromLTRB(12, 0, 8, 6),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (dur.inMilliseconds > 0)
-                                Row(
+                          child: dur.inMilliseconds > 0
+                              ? Row(
                                   children: [
                                     Text(
                                       _formatDuration(pos),
@@ -570,7 +597,7 @@ class _AnimePlayerScreenState extends State<AnimePlayerScreen> {
                                           activeColor: LiquidGlassColors.cyanPrism,
                                           inactiveColor: Colors.white24,
                                           onChanged: (v) {
-                                            ctrl?.seekTo(Duration(milliseconds: v.round()));
+                                            pm.seekTo(Duration(milliseconds: v.round()));
                                             _scheduleHideHud();
                                           },
                                         ),
@@ -580,33 +607,19 @@ class _AnimePlayerScreenState extends State<AnimePlayerScreen> {
                                       _formatDuration(dur),
                                       style: const TextStyle(color: Colors.white70, fontSize: 11),
                                     ),
-                                    const SizedBox(width: 6),
-                                    GestureDetector(
-                                      onTap: () => _seekRelative(85),
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                        decoration: BoxDecoration(
-                                          color: Colors.white.withValues(alpha: 0.16),
-                                          borderRadius: BorderRadius.circular(10),
-                                        ),
-                                        child: const Text(
-                                          'Skip OP +85s',
-                                          style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w800),
-                                        ),
-                                      ),
-                                    ),
                                     IconButton(
                                       icon: Icon(
-                                        _isFullscreen ? Icons.fullscreen_exit_rounded : Icons.fullscreen_rounded,
+                                        _isFullscreen
+                                            ? Icons.fullscreen_exit_rounded
+                                            : Icons.fullscreen_rounded,
                                         color: Colors.white,
                                         size: 22,
                                       ),
                                       onPressed: _toggleFullscreen,
                                     ),
                                   ],
-                                ),
-                            ],
-                          ),
+                                )
+                              : const SizedBox(height: 8),
                         ),
                       ],
                     ),
@@ -621,362 +634,641 @@ class _AnimePlayerScreenState extends State<AnimePlayerScreen> {
 
   @override
   Widget build(BuildContext context) {
-    // Fullscreen Landscape Mode
-    if (_isFullscreen) {
-      return Scaffold(
-        backgroundColor: Colors.black,
-        body: _buildVideoStage(),
-      );
-    }
+    return ListenableBuilder(
+      listenable: widget.playbackManager,
+      builder: (context, _) {
+        final pm = widget.playbackManager;
+        if (!pm.hasActiveVideo || !pm.isFullWatchOpen) {
+          return const SizedBox.shrink();
+        }
 
-    // YouTube-Style Portrait Watch Screen (16:9 Player pinned on top + scrollable panel below!)
-    return Scaffold(
-      backgroundColor: LiquidGlassColors.obsidianBlack,
-      body: SafeArea(
-        child: Column(
-          children: [
-            // 1. Pinned 16:9 Video Player (Zero giant vertical black space!)
-            AspectRatio(
-              aspectRatio: 16 / 9,
-              child: _buildVideoStage(),
+        final series = pm.series!;
+        final currentEp = pm.currentEpisode!;
+
+        if (_isFullscreen) {
+          return PopScope(
+            canPop: false,
+            onPopInvokedWithResult: (didPop, _) {
+              if (!didPop) _toggleFullscreen();
+            },
+            child: Scaffold(
+              backgroundColor: Colors.black,
+              body: _buildVideoStage(pm),
             ),
+          );
+        }
 
-            // 2. Scrollable Watch Sheet Below Player (Title, Controls, Episodes, Synopsis)
-            Expanded(
-              child: LiquidGlassAmbientBackdrop(
-                child: ListView(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 32),
-                  children: [
-                    // Title & Episode Metadata
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                          child: Column(
+        return PopScope(
+          canPop: false,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop) _handleMinimizeToHome();
+          },
+          child: Scaffold(
+            backgroundColor: LiquidGlassColors.obsidianBlack,
+            body: SafeArea(
+              child: Column(
+                children: [
+                  // 1. Pinned 16:9 YouTube-style Video Stage
+                  AspectRatio(
+                    aspectRatio: 16 / 9,
+                    child: _buildVideoStage(pm),
+                  ),
+
+                  // 2. Scrollable Watch Sheet Below Player
+                  Expanded(
+                    child: LiquidGlassAmbientBackdrop(
+                      child: ListView(
+                        padding: const EdgeInsets.fromLTRB(16, 14, 16, 36),
+                        children: [
+                          // Title & Key Pill
+                          Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
-                                widget.series.title,
-                                style: const TextStyle(
-                                  color: LiquidGlassColors.pureWhite,
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.w800,
-                                  height: 1.2,
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      series.title,
+                                      style: const TextStyle(
+                                        color: LiquidGlassColors.pureWhite,
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.w800,
+                                        height: 1.2,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      'Episode ${currentEp.episode} · ${series.studio} · ★ ${series.score} · Tahan layar untuk 2x',
+                                      style: const TextStyle(
+                                        color: LiquidGlassColors.softSilver,
+                                        fontSize: 11.5,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                              const SizedBox(height: 4),
-                              Text(
-                                'Episode ${_currentEpisode.episode} · ${widget.series.studio} · ★ ${widget.series.score}',
-                                style: const TextStyle(
-                                  color: LiquidGlassColors.softSilver,
-                                  fontSize: 12,
+                              const SizedBox(width: 8),
+                              ListenableBuilder(
+                                listenable: widget.keyVault,
+                                builder: (context, _) => KeyVaultStatusPill(
+                                  keys: widget.keyVault.keys,
+                                  bonusEpisodes: widget.keyVault.bonusEpisodes,
+                                  onTap: () => showKeyVaultBottomSheet(
+                                    context: context,
+                                    keyVault: widget.keyVault,
+                                  ),
                                 ),
                               ),
                             ],
                           ),
-                        ),
-                        ListenableBuilder(
-                          listenable: widget.keyVault,
-                          builder: (context, _) => KeyVaultStatusPill(
-                            keys: widget.keyVault.keys,
-                            bonusEpisodes: widget.keyVault.bonusEpisodes,
-                            onTap: () => showKeyVaultBottomSheet(
-                              context: context,
-                              keyVault: widget.keyVault,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
+                          const SizedBox(height: 14),
 
-                    // YouTube-Style Horizontal Action Pills (Bookmark, Speed, Quality, Auto-Next, Skip OP)
-                    SizedBox(
-                      height: 38,
-                      child: ListView(
-                        scrollDirection: Axis.horizontal,
-                        children: [
-                          ListenableBuilder(
-                            listenable: widget.animeRepo,
-                            builder: (context, _) {
-                              final saved = widget.animeRepo.isBookmarked(widget.series.id);
-                              return LiquidGlassPill(
-                                isActive: saved,
-                                onTap: () => widget.animeRepo.toggleBookmark(widget.series),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
-                                      size: 15,
-                                      color: Colors.white,
-                                    ),
-                                    const SizedBox(width: 5),
-                                    Text(
-                                      saved ? 'Tersimpan' : 'Simpan',
-                                      style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700),
-                                    ),
-                                  ],
-                                ),
-                              );
-                            },
-                          ),
-                          const SizedBox(width: 8),
-                          LiquidGlassPill(
-                            onTap: _showSpeedPicker,
-                            child: Text(
-                              'Speed ${_playbackSpeed}x',
-                              style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          LiquidGlassPill(
-                            onTap: _showQualityPicker,
-                            child: Text(
-                              '${_selectedQuality?.resolution ?? "HD"} · ${_selectedSource?.serverLabel ?? "Server"}',
-                              style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          LiquidGlassPill(
-                            isActive: _autoNextEnabled,
-                            onTap: () => setState(() => _autoNextEnabled = !_autoNextEnabled),
-                            child: Text(
-                              _autoNextEnabled ? 'Auto-Next: ON' : 'Auto-Next: OFF',
-                              style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          LiquidGlassPill(
-                            onTap: () => _seekRelative(85),
-                            child: const Text(
-                              'Skip OP +85s',
-                              style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 18),
-
-                    // Episode Switcher Grid right below player (like YouTube Playlist / Bilibili!)
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'Episode (${widget.episodes.length})',
-                          style: const TextStyle(
-                            color: LiquidGlassColors.pureWhite,
-                            fontSize: 15.5,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: _switchToNextEpisode,
-                          child: const Text(
-                            'Episode Berikutnya →',
-                            style: TextStyle(
-                              color: LiquidGlassColors.cyanPrism,
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-
-                    ListenableBuilder(
-                      listenable: widget.keyVault,
-                      builder: (context, _) {
-                        return Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: widget.episodes.map((ep) {
-                            final isCurrent = ep.episode == _currentEpisode.episode;
-                            final unlocked = widget.keyVault.isEpisodeUnlocked(widget.series.id, ep.episode);
-                            final hasBonus = widget.keyVault.bonusEpisodes > 0;
-                            return GestureDetector(
-                              onTap: () => _selectEpisode(ep),
-                              child: Container(
-                                width: 64,
-                                padding: const EdgeInsets.symmetric(vertical: 10),
-                                decoration: BoxDecoration(
-                                  color: isCurrent
-                                      ? LiquidGlassColors.pureWhite
-                                      : unlocked
-                                          ? Colors.white.withValues(alpha: 0.12)
-                                          : Colors.white.withValues(alpha: 0.05),
-                                  borderRadius: BorderRadius.circular(14),
-                                  border: Border.all(
-                                    color: isCurrent
-                                        ? LiquidGlassColors.pureWhite
-                                        : unlocked
-                                            ? Colors.white.withValues(alpha: 0.25)
-                                            : hasBonus
-                                                ? LiquidGlassColors.emeraldBonus.withValues(alpha: 0.45)
-                                                : Colors.white.withValues(alpha: 0.12),
-                                  ),
-                                ),
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      ep.episode,
-                                      style: TextStyle(
-                                        color: isCurrent
-                                            ? LiquidGlassColors.obsidianBlack
-                                            : LiquidGlassColors.pureWhite,
-                                        fontSize: 13.5,
-                                        fontWeight: FontWeight.w800,
+                          // YouTube-Style Horizontal Action Pills:
+                          // Bookmark | Download Offline | Subtitle | Speed | Quality | Auto-Next | Minimize PiP
+                          SizedBox(
+                            height: 38,
+                            child: ListView(
+                              scrollDirection: Axis.horizontal,
+                              children: [
+                                // Bookmark
+                                ListenableBuilder(
+                                  listenable: widget.animeRepo,
+                                  builder: (context, _) {
+                                    final saved = widget.animeRepo.isBookmarked(series.id);
+                                    return LiquidGlassPill(
+                                      isActive: saved,
+                                      onTap: () => widget.animeRepo.toggleBookmark(series),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
+                                            size: 15,
+                                            color: Colors.white,
+                                          ),
+                                          const SizedBox(width: 5),
+                                          Text(
+                                            saved ? 'Tersimpan' : 'Simpan',
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ],
                                       ),
-                                    ),
-                                    if (!unlocked && !isCurrent)
+                                    );
+                                  },
+                                ),
+                                const SizedBox(width: 8),
+
+                                // Download Offline
+                                ListenableBuilder(
+                                  listenable: widget.downloadService,
+                                  builder: (context, _) {
+                                    final progress = widget.downloadService.progressFor(series.id, currentEp.episode);
+                                    final downloaded = widget.downloadService.isDownloaded(series.id, currentEp.episode);
+                                    return LiquidGlassPill(
+                                      isActive: downloaded || progress != null,
+                                      onTap: _startOfflineDownload,
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            downloaded
+                                                ? Icons.download_done_rounded
+                                                : Icons.download_rounded,
+                                            size: 15,
+                                            color: downloaded
+                                                ? LiquidGlassColors.emeraldBonus
+                                                : Colors.white,
+                                          ),
+                                          const SizedBox(width: 5),
+                                          Text(
+                                            progress != null
+                                                ? '${(progress * 100).round()}%'
+                                                : (downloaded ? 'Offline Siap' : 'Download'),
+                                            style: TextStyle(
+                                              color: downloaded
+                                                  ? LiquidGlassColors.emeraldBonus
+                                                  : Colors.white,
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                  },
+                                ),
+                                const SizedBox(width: 8),
+
+                                // Subtitle
+                                LiquidGlassPill(
+                                  isActive: pm.subtitleOverlayEnabled,
+                                  onTap: _showSubtitleSheet,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(Icons.subtitles_rounded, size: 15, color: Colors.white),
+                                      const SizedBox(width: 5),
                                       Text(
-                                        hasBonus ? 'Bonus' : 'Key',
-                                        style: TextStyle(
-                                          color: hasBonus
-                                              ? LiquidGlassColors.emeraldBonus
-                                              : LiquidGlassColors.amberKey,
-                                          fontSize: 9.5,
+                                        pm.subtitleOverlayEnabled ? 'Sub Indo' : 'Sub: OFF',
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 12,
                                           fontWeight: FontWeight.w700,
                                         ),
                                       ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
-                              ),
-                            );
-                          }).toList(),
-                        );
-                      },
-                    ),
-                    const SizedBox(height: 18),
+                                const SizedBox(width: 8),
 
-                    // Collapsible Synopsis Card
-                    LiquidGlassCard(
-                      borderRadius: 18,
-                      padding: const EdgeInsets.all(14),
-                      onTap: () => setState(() => _synopsisExpanded = !_synopsisExpanded),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'SINOPSIS',
-                            style: TextStyle(
-                              color: LiquidGlassColors.smokySilver,
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 1.1,
+                                // Speed
+                                LiquidGlassPill(
+                                  onTap: _showSpeedPicker,
+                                  child: Text(
+                                    'Speed ${pm.normalSpeed}x',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+
+                                // Quality & Mirror
+                                LiquidGlassPill(
+                                  onTap: _showQualityPicker,
+                                  child: Text(
+                                    pm.isPlayingOffline
+                                        ? 'Putar Offline'
+                                        : '${pm.selectedQuality?.resolution ?? "HD"} · ${pm.selectedSource?.serverLabel ?? "Server"}',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+
+                                // Auto-Next
+                                LiquidGlassPill(
+                                  isActive: pm.autoNextEnabled,
+                                  onTap: pm.toggleAutoNext,
+                                  child: Text(
+                                    pm.autoNextEnabled ? 'Auto-Next: ON' : 'Auto-Next: OFF',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+
+                                // Floating Mini-Player button
+                                LiquidGlassPill(
+                                  onTap: _handleMinimizeToHome,
+                                  child: const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.picture_in_picture_alt_rounded, size: 15, color: Colors.white),
+                                      SizedBox(width: 5),
+                                      Text(
+                                        'Melayang',
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                          const SizedBox(height: 6),
-                          Text(
-                            widget.series.synopsis,
-                            maxLines: _synopsisExpanded ? 40 : 3,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: LiquidGlassColors.softSilver,
-                              fontSize: 12.5,
-                              height: 1.45,
+                          const SizedBox(height: 18),
+
+                          // Episode Switcher Grid
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                'Episode (${pm.episodes.length})',
+                                style: const TextStyle(
+                                  color: LiquidGlassColors.pureWhite,
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: _handleAutoNextEpisode,
+                                child: const Text(
+                                  'Episode Berikutnya →',
+                                  style: TextStyle(
+                                    color: LiquidGlassColors.cyanPrism,
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+
+                          ListenableBuilder(
+                            listenable: Listenable.merge([widget.keyVault, widget.downloadService]),
+                            builder: (context, _) {
+                              return Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: pm.episodes.map((ep) {
+                                  final isCurrent = ep.episode == currentEp.episode;
+                                  final unlocked = widget.keyVault.isEpisodeUnlocked(series.id, ep.episode);
+                                  final downloaded = widget.downloadService.isDownloaded(series.id, ep.episode);
+                                  final hasBonus = widget.keyVault.bonusEpisodes > 0;
+                                  return GestureDetector(
+                                    onTap: () => _selectEpisode(ep),
+                                    child: Container(
+                                      width: 68,
+                                      padding: const EdgeInsets.symmetric(vertical: 10),
+                                      decoration: BoxDecoration(
+                                        color: isCurrent
+                                            ? LiquidGlassColors.pureWhite
+                                            : LiquidGlassColors.glassElevated,
+                                        borderRadius: BorderRadius.circular(12),
+                                        border: Border.all(
+                                          color: isCurrent
+                                              ? LiquidGlassColors.pureWhite
+                                              : downloaded
+                                                  ? LiquidGlassColors.emeraldBonus.withValues(alpha: 0.65)
+                                                  : unlocked
+                                                      ? LiquidGlassColors.cyanPrism.withValues(alpha: 0.5)
+                                                      : LiquidGlassColors.borderSubtle,
+                                        ),
+                                      ),
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            'Ep ${ep.episode}',
+                                            style: TextStyle(
+                                              color: isCurrent
+                                                  ? LiquidGlassColors.obsidianBlack
+                                                  : LiquidGlassColors.pureWhite,
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            isCurrent
+                                                ? 'PLAYING'
+                                                : downloaded
+                                                    ? 'OFFLINE'
+                                                    : unlocked
+                                                        ? 'OPEN'
+                                                        : (hasBonus ? 'BONUS' : '1 KEY'),
+                                            style: TextStyle(
+                                              color: isCurrent
+                                                  ? LiquidGlassColors.obsidianBlack.withValues(alpha: 0.7)
+                                                  : downloaded
+                                                      ? LiquidGlassColors.emeraldBonus
+                                                      : unlocked
+                                                          ? LiquidGlassColors.cyanPrism
+                                                          : (hasBonus
+                                                              ? LiquidGlassColors.emeraldBonus
+                                                              : LiquidGlassColors.amberKey),
+                                              fontSize: 9,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  );
+                                }).toList(),
+                              );
+                            },
+                          ),
+                          const SizedBox(height: 18),
+
+                          // Collapsible Synopsis Card
+                          LiquidGlassCard(
+                            borderRadius: 18,
+                            padding: const EdgeInsets.all(14),
+                            onTap: () => setState(() => _synopsisExpanded = !_synopsisExpanded),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'SINOPSIS',
+                                  style: TextStyle(
+                                    color: LiquidGlassColors.softSilver,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 1.0,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  series.synopsis,
+                                  maxLines: _synopsisExpanded ? 40 : 3,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: LiquidGlassColors.softSilver,
+                                    fontSize: 12.5,
+                                    height: 1.5,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ],
                       ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _showSubtitleSheet() {
+    final pm = widget.playbackManager;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: LiquidGlassColors.obsidianSurface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetCtx) {
+        return ListenableBuilder(
+          listenable: pm,
+          builder: (context, _) {
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 40,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: Colors.white24,
+                          borderRadius: BorderRadius.circular(99),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    const Text(
+                      'Pengaturan Subtitle',
+                      style: TextStyle(
+                        color: LiquidGlassColors.pureWhite,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Stream AnimeLovers sudah menyertakan Hardsub Bahasa Indonesia. Atur preferensi track & ukuran tampilan di sini.',
+                      style: TextStyle(color: LiquidGlassColors.smokySilver, fontSize: 12),
+                    ),
+                    const SizedBox(height: 14),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      activeColor: LiquidGlassColors.cyanPrism,
+                      title: const Text(
+                        'Aktifkan Track Subtitle',
+                        style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 14),
+                      ),
+                      subtitle: Text(
+                        pm.subtitleLanguage,
+                        style: const TextStyle(color: LiquidGlassColors.cyanPrism, fontSize: 12),
+                      ),
+                      value: pm.subtitleOverlayEnabled,
+                      onChanged: (v) => pm.updateSubtitleSettings(enabled: v),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        'Indonesia (Sub Indo)',
+                        'Indonesia (Karaoke OP/ED)',
+                        'Nonaktif (Raw)',
+                      ].map((lang) {
+                        final selected = pm.subtitleLanguage == lang;
+                        return LiquidGlassPill(
+                          isActive: selected,
+                          onTap: () => pm.updateSubtitleSettings(
+                            language: lang,
+                            enabled: !lang.startsWith('Nonaktif'),
+                          ),
+                          child: Text(
+                            lang,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        const Text(
+                          'Ukuran Teks',
+                          style: TextStyle(color: LiquidGlassColors.softSilver, fontSize: 12.5, fontWeight: FontWeight.w700),
+                        ),
+                        Expanded(
+                          child: Slider(
+                            value: pm.subtitleFontSize,
+                            min: 12,
+                            max: 20,
+                            divisions: 4,
+                            activeColor: LiquidGlassColors.cyanPrism,
+                            label: '${pm.subtitleFontSize.round()}pt',
+                            onChanged: (v) => pm.updateSubtitleSettings(fontSize: v),
+                          ),
+                        ),
+                        Text(
+                          '${pm.subtitleFontSize.round()}pt',
+                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 12),
+                        ),
+                      ],
                     ),
                   ],
                 ),
               ),
-            ),
-          ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  void _showSpeedPicker() {
+    final pm = widget.playbackManager;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: LiquidGlassColors.obsidianSurface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (_) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Kecepatan Pemutaran',
+                style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Tips: Tahan layar video kapan saja untuk langsung 2.0x.',
+                style: TextStyle(color: LiquidGlassColors.smokySilver, fontSize: 12),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [0.5, 0.75, 1.0, 1.25, 1.5, 2.0].map((spd) {
+                  final active = pm.normalSpeed == spd;
+                  return LiquidGlassPill(
+                    isActive: active,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                    onTap: () {
+                      pm.setNormalSpeed(spd);
+                      Navigator.of(context).pop();
+                    },
+                    child: Text(
+                      '${spd}x',
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 
-  void _showSpeedPicker() {
-    const speeds = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: LiquidGlassColors.deepSapphire,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) => ListView(
-        shrinkWrap: true,
-        padding: const EdgeInsets.all(18),
-        children: [
-          const Text(
-            'Kecepatan Putar',
-            style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w800),
-          ),
-          const SizedBox(height: 8),
-          ...speeds.map(
-            (spd) => ListTile(
-              title: Text(
-                spd == 1.0 ? '1.0x (Normal)' : '${spd}x',
-                style: TextStyle(
-                  color: _playbackSpeed == spd ? LiquidGlassColors.cyanPrism : Colors.white,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              trailing: _playbackSpeed == spd
-                  ? const Icon(Icons.check_rounded, color: LiquidGlassColors.cyanPrism)
-                  : null,
-              onTap: () {
-                setState(() => _playbackSpeed = spd);
-                _controller?.setPlaybackSpeed(spd);
-                Navigator.pop(ctx);
-              },
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   void _showQualityPicker() {
-    final currentPos = _controller?.value.position;
+    final pm = widget.playbackManager;
+    final currentEp = pm.currentEpisode;
+    if (currentEp == null) return;
+
     showModalBottomSheet<void>(
       context: context,
-      backgroundColor: LiquidGlassColors.deepSapphire,
+      backgroundColor: LiquidGlassColors.obsidianSurface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (ctx) {
-        return ListView(
+      builder: (_) => SafeArea(
+        child: ListView(
           shrinkWrap: true,
           padding: const EdgeInsets.all(20),
           children: [
             const Text(
-              'Pilih Resolusi & Server Mirror',
-              style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w800),
+              'Kualitas & Server Video',
+              style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w800),
             ),
             const SizedBox(height: 12),
-            ..._currentEpisode.streams.expand((q) {
-              return q.sources.map((src) {
-                final selected = _selectedSource?.url == src.url;
-                return ListTile(
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                  tileColor: selected ? LiquidGlassColors.cyanPrism.withValues(alpha: 0.16) : null,
+            for (final quality in currentEp.streams) ...[
+              Text(
+                quality.resolution,
+                style: const TextStyle(
+                  color: LiquidGlassColors.cyanPrism,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 6),
+              for (final src in quality.sources)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
                   leading: Icon(
-                    selected ? Icons.check_circle_rounded : Icons.hd_rounded,
-                    color: selected ? LiquidGlassColors.cyanPrism : LiquidGlassColors.softSilver,
+                    pm.selectedSource?.url == src.url
+                        ? Icons.radio_button_checked_rounded
+                        : Icons.radio_button_off_rounded,
+                    color: pm.selectedSource?.url == src.url
+                        ? LiquidGlassColors.cyanPrism
+                        : LiquidGlassColors.smokySilver,
                   ),
                   title: Text(
-                    '${q.resolution} · ${src.serverLabel}',
+                    '${quality.resolution} · ${src.serverLabel}',
                     style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
                   ),
                   onTap: () {
-                    Navigator.of(ctx).pop();
-                    _selectedQuality = q;
-                    _startVideoSource(src, resumeAt: currentPos);
+                    final resumeAt = pm.controller?.value.position;
+                    Navigator.of(context).pop();
+                    pm.switchSource(src, quality: quality, resumeAt: resumeAt);
                   },
-                );
-              });
-            }),
+                ),
+              const Divider(color: Colors.white12),
+            ],
           ],
-        );
-      },
+        ),
+      ),
     );
   }
 }
