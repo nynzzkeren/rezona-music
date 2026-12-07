@@ -86,7 +86,16 @@ class _HomeScreenState extends State<HomeScreen> {
     // Load episode list or play immediately if offline
     final isOffline = widget.downloadService.isDownloaded(entry.series.id, entry.episodeNumber);
     if (isOffline) {
-      final ep = AnimeEpisode(episode: entry.episodeNumber, thumbnail: entry.series.cover);
+      final epNumInt = int.tryParse(entry.episodeNumber) ?? 1;
+      final ep = AnimeEpisode(
+        id: 0,
+        seriesId: entry.series.id,
+        episode: entry.episodeNumber,
+        indexEps: epNumInt,
+        url: '',
+        thumbnail: entry.series.cover,
+        views: 0,
+      );
       await widget.playbackManager.openEpisode(
         series: entry.series,
         episodes: [ep],

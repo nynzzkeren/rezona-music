@@ -44,8 +44,27 @@ class LibraryScreen extends StatelessWidget {
       slug: '${rec.seriesId}',
       title: rec.seriesTitle,
       cover: rec.seriesCover,
+      studio: 'Offline',
+      synopsis: 'Episode tersimpan untuk ditonton tanpa internet.',
+      score: '-',
+      type: 'Offline',
+      status: 'Tersimpan',
+      releaseDate: '-',
+      genres: const ['Offline'],
+      totalEpisode: 1,
+      views: 0,
+      watchers: 0,
     );
-    final ep = AnimeEpisode(episode: rec.episodeNumber, thumbnail: rec.seriesCover);
+    final epNumInt = int.tryParse(rec.episodeNumber) ?? 1;
+    final ep = AnimeEpisode(
+      id: 0,
+      seriesId: rec.seriesId,
+      episode: rec.episodeNumber,
+      indexEps: epNumInt,
+      url: '',
+      thumbnail: rec.seriesCover,
+      views: 0,
+    );
     playbackManager.openEpisode(
       series: series,
       episodes: [ep],
