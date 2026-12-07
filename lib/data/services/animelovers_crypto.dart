@@ -50,7 +50,7 @@ class AnimeloversCrypto {
       pc.CBCBlockCipher(pc.AESEngine()),
     )..init(
         true,
-        pc.PaddedBlockCipherParameters<pc.ParametersWithIV<pc.KeyParameter>, Null>(
+        pc.PaddedBlockCipherParameters<pc.CipherParameters?, pc.CipherParameters?>(
           pc.ParametersWithIV<pc.KeyParameter>(pc.KeyParameter(key), iv),
           null,
         ),
@@ -81,7 +81,7 @@ class AnimeloversCrypto {
         pc.CBCBlockCipher(pc.AESEngine()),
       )..init(
           false,
-          pc.PaddedBlockCipherParameters<pc.ParametersWithIV<pc.KeyParameter>, Null>(
+          pc.PaddedBlockCipherParameters<pc.CipherParameters?, pc.CipherParameters?>(
             pc.ParametersWithIV<pc.KeyParameter>(pc.KeyParameter(key), iv),
             null,
           ),
