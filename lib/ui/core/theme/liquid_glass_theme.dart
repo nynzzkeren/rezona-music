@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 /// Uses deep matte obsidian surfaces, brushed platinum-silver borders, and restrained ice-blue accents.
 class LiquidGlassColors {
   static const Color obsidianBlack = Color(0xFF06070A);
+  static const Color obsidianSurface = Color(0xFF10131C);
   static const Color deepSapphire = Color(0xFF0C0F16);
   static const Color slateSurface = Color(0xFF141822);
 
@@ -16,6 +17,7 @@ class LiquidGlassColors {
   static const Color violetGlow = Color(0xFF6B7CFF);
   static const Color emeraldBonus = Color(0xFF4ADE80);
   static const Color amberKey = Color(0xFFE9C46A); // Warm brushed gold for key pass
+  static const Color roseAlert = Color(0xFFFB7185);
 
   static const Color glassCard = Color(0x8811151F);
   static const Color glassElevated = Color(0xB2181E2C);
