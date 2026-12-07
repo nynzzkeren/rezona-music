@@ -1,25 +1,27 @@
 import 'package:flutter/material.dart';
 
+/// Refined Obsidian-Platinum Liquid Glass Palette (Zero loud neon AI slop).
+/// Uses deep matte obsidian surfaces, brushed platinum-silver borders, and restrained ice-blue accents.
 class LiquidGlassColors {
-  static const Color obsidianBlack = Color(0xFF07090E);
-  static const Color deepSapphire = Color(0xFF0F1420);
-  static const Color slateSurface = Color(0xFF171E2E);
+  static const Color obsidianBlack = Color(0xFF06070A);
+  static const Color deepSapphire = Color(0xFF0C0F16);
+  static const Color slateSurface = Color(0xFF141822);
 
   static const Color pureWhite = Color(0xFFFFFFFF);
-  static const Color pearlWhite = Color(0xFFF4F7FC);
-  static const Color softSilver = Color(0xFFC5CFE0);
-  static const Color smokySilver = Color(0xFF8A94A8);
+  static const Color pearlWhite = Color(0xFFF2F4F8);
+  static const Color softSilver = Color(0xFFB4BDCB);
+  static const Color smokySilver = Color(0xFF778091);
 
-  static const Color cyanPrism = Color(0xFF70D6FF);
-  static const Color violetGlow = Color(0xFF9C7CFF);
-  static const Color emeraldBonus = Color(0xFF56F0A0);
-  static const Color amberKey = Color(0xFFFFCF6E);
+  static const Color cyanPrism = Color(0xFF7CB9FF); // Restrained sapphire-ice accent
+  static const Color violetGlow = Color(0xFF6B7CFF);
+  static const Color emeraldBonus = Color(0xFF4ADE80);
+  static const Color amberKey = Color(0xFFE9C46A); // Warm brushed gold for key pass
 
-  static const Color glassCard = Color(0x78141A28);
-  static const Color glassElevated = Color(0x961C2436);
-  static const Color glassDock = Color(0xB80A0D16);
-  static const Color borderSubtle = Color(0x24FFFFFF);
-  static const Color borderSpecular = Color(0x52FFFFFF);
+  static const Color glassCard = Color(0x8811151F);
+  static const Color glassElevated = Color(0xB2181E2C);
+  static const Color glassDock = Color(0xCC0A0D14);
+  static const Color borderSubtle = Color(0x1EFFFFFF);
+  static const Color borderSpecular = Color(0x42FFFFFF);
 }
 
 ThemeData buildLiquidGlassTheme() {
@@ -29,7 +31,7 @@ ThemeData buildLiquidGlassTheme() {
     scaffoldBackgroundColor: LiquidGlassColors.obsidianBlack,
     colorScheme: const ColorScheme.dark(
       primary: LiquidGlassColors.cyanPrism,
-      secondary: LiquidGlassColors.violetGlow,
+      secondary: LiquidGlassColors.amberKey,
       surface: LiquidGlassColors.deepSapphire,
       onPrimary: LiquidGlassColors.obsidianBlack,
       onSurface: LiquidGlassColors.pearlWhite,

@@ -346,7 +346,7 @@ class _AnimeDetailScreenState extends State<AnimeDetailScreen> {
                         builder: (context, _) {
                           final bonus = widget.keyVault.bonusEpisodes;
                           return Text(
-                            bonus > 0 ? '🎁 $bonus Bonus Gratis aktif' : '🔑 1 Key = +3 Bonus',
+                            bonus > 0 ? '$bonus Bonus Gratis aktif' : '1 Key = +3 Bonus Ep',
                             style: TextStyle(
                               color: bonus > 0
                                   ? LiquidGlassColors.emeraldBonus
@@ -471,8 +471,8 @@ class _AnimeDetailScreenState extends State<AnimeDetailScreen> {
                                         unlocked
                                             ? 'TERBUKA'
                                             : hasBonus
-                                                ? '🎁 BONUS'
-                                                : '🔑 1 KEY',
+                                                ? 'BONUS'
+                                                : '1 KEY',
                                         style: TextStyle(
                                           color: unlocked
                                               ? LiquidGlassColors.cyanPrism
