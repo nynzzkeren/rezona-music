@@ -2,9 +2,11 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import '../../../../data/repositories/anime_repository.dart';
+import '../../../../data/repositories/auth_repository.dart';
 import '../../../../data/repositories/key_vault_repository.dart';
 import '../../../../data/services/active_playback_manager.dart';
 import '../../../../data/services/offline_download_service.dart';
+import '../../../../data/services/watch_party_service.dart';
 import '../../../../domain/models/anime_models.dart';
 import '../../../core/theme/liquid_glass_theme.dart';
 import '../../../core/widgets/liquid_glass_widgets.dart';
@@ -17,12 +19,16 @@ class LibraryScreen extends StatelessWidget {
     required this.keyVault,
     required this.playbackManager,
     required this.downloadService,
+    required this.watchPartyService,
+    this.authRepo,
   });
 
   final AnimeRepository animeRepo;
   final KeyVaultRepository keyVault;
   final ActivePlaybackManager playbackManager;
   final OfflineDownloadService downloadService;
+  final WatchPartyService watchPartyService;
+  final AuthRepository? authRepo;
 
   void _openDetail(BuildContext context, AnimeSeries series) {
     Navigator.of(context).push(
@@ -33,6 +39,8 @@ class LibraryScreen extends StatelessWidget {
           keyVault: keyVault,
           playbackManager: playbackManager,
           downloadService: downloadService,
+          watchPartyService: watchPartyService,
+          authRepo: authRepo,
         ),
       ),
     );

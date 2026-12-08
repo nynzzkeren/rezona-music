@@ -1,197 +1,11 @@
-import 'dart:ui';
-
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../../data/services/active_playback_manager.dart';
 import '../theme/liquid_glass_theme.dart';
 
-/// Top-center Dynamic Island capsule shown whenever a video is playing in the background.
-/// Tapping the capsule toggles the Draggable Floating Video Window!
-class DynamicIslandVideoCapsule extends StatelessWidget {
-  const DynamicIslandVideoCapsule({
-    super.key,
-    required this.playbackManager,
-  });
-
-  final ActivePlaybackManager playbackManager;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: playbackManager,
-      builder: (context, _) {
-        if (!playbackManager.hasActiveVideo || playbackManager.isFullWatchOpen) {
-          return const SizedBox.shrink();
-        }
-
-        final series = playbackManager.series!;
-        final ep = playbackManager.currentEpisode!;
-        final playing = playbackManager.isPlaying;
-        final floatingOpen = playbackManager.isFloatingWindowVisible;
-
-        return SafeArea(
-          bottom: false,
-          child: Align(
-            alignment: Alignment.topCenter,
-            child: Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: GestureDetector(
-                onTap: playbackManager.toggleFloatingWindowFromIsland,
-                onLongPress: playbackManager.expandToFullWatch,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(99),
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 260),
-                      curve: Curves.easeOutCubic,
-                      height: 42,
-                      constraints: const BoxConstraints(maxWidth: 276, minWidth: 210),
-                      padding: const EdgeInsets.fromLTRB(6, 5, 8, 5),
-                      decoration: BoxDecoration(
-                        color: const Color(0xE6080A10),
-                        borderRadius: BorderRadius.circular(99),
-                        border: Border.all(
-                          color: floatingOpen
-                              ? LiquidGlassColors.cyanPrism.withValues(alpha: 0.7)
-                              : Colors.white.withValues(alpha: 0.22),
-                          width: 1,
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.55),
-                            blurRadius: 18,
-                            offset: const Offset(0, 6),
-                          ),
-                          if (playing)
-                            BoxShadow(
-                              color: LiquidGlassColors.cyanPrism.withValues(alpha: 0.16),
-                              blurRadius: 14,
-                              spreadRadius: 1,
-                            ),
-                        ],
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          // Cover Thumbnail + Live dot
-                          Stack(
-                            children: [
-                              ClipOval(
-                                child: CachedNetworkImage(
-                                  imageUrl: series.cover,
-                                  width: 30,
-                                  height: 30,
-                                  fit: BoxFit.cover,
-                                  errorWidget: (_, __, ___) => Container(
-                                    width: 30,
-                                    height: 30,
-                                    color: LiquidGlassColors.slateSurface,
-                                    child: const Icon(Icons.play_arrow_rounded, size: 16, color: Colors.white),
-                                  ),
-                                ),
-                              ),
-                              Positioned(
-                                right: 0,
-                                bottom: 0,
-                                child: Container(
-                                  width: 8,
-                                  height: 8,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: playing
-                                        ? LiquidGlassColors.emeraldBonus
-                                        : LiquidGlassColors.amberKey,
-                                    border: Border.all(color: Colors.black, width: 1.2),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(width: 9),
-
-                          // Title + Episode + Hint
-                          Flexible(
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  series.title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    color: LiquidGlassColors.pureWhite,
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w800,
-                                    height: 1.1,
-                                  ),
-                                ),
-                                const SizedBox(height: 1),
-                                Text(
-                                  'Ep ${ep.episode} · ${floatingOpen ? "Layar melayang aktif" : "Tap buka video"}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: floatingOpen
-                                        ? LiquidGlassColors.cyanPrism
-                                        : LiquidGlassColors.softSilver,
-                                    fontSize: 9.5,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-
-                          // Quick Play/Pause
-                          GestureDetector(
-                            onTap: playbackManager.togglePlayPause,
-                            child: Container(
-                              width: 28,
-                              height: 28,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: Colors.white.withValues(alpha: 0.12),
-                              ),
-                              child: Icon(
-                                playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                                color: Colors.white,
-                                size: 17,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-
-                          // Floating Window Status Indicator
-                          Icon(
-                            floatingOpen
-                                ? Icons.picture_in_picture_alt_rounded
-                                : Icons.open_in_new_rounded,
-                            color: floatingOpen
-                                ? LiquidGlassColors.cyanPrism
-                                : LiquidGlassColors.softSilver,
-                            size: 16,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-}
-
-/// Draggable 16:9 Floating Mini-Video Window that keeps playing when returning to Home
-/// or when toggled from the Dynamic Island!
+/// In-App Draggable 16:9 Floating Mini-Video Window when user returns to Home/Explore inside the APK.
+/// (Outside-APK Dynamic Island + Floating Video is handled natively by Android's `DynamicIslandOverlayService`!)
 class DraggableFloatingVideoWindow extends StatefulWidget {
   const DraggableFloatingVideoWindow({
     super.key,
@@ -214,7 +28,7 @@ class _DraggableFloatingVideoWindowState extends State<DraggableFloatingVideoWin
   @override
   Widget build(BuildContext context) {
     final screen = MediaQuery.sizeOf(context);
-    final safeTop = MediaQuery.paddingOf(context).top + 56;
+    final safeTop = MediaQuery.paddingOf(context).top + 16;
     final safeBottom = MediaQuery.paddingOf(context).bottom + 94;
 
     final maxX = (screen.width - _windowWidth - 10).clamp(10.0, screen.width);
@@ -262,8 +76,8 @@ class _DraggableFloatingVideoWindowState extends State<DraggableFloatingVideoWin
                   color: Colors.black,
                   borderRadius: BorderRadius.circular(18),
                   border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.28),
-                    width: 1.1,
+                    color: Colors.white.withValues(alpha: 0.42),
+                    width: 1.25,
                   ),
                   boxShadow: [
                     BoxShadow(
@@ -278,7 +92,6 @@ class _DraggableFloatingVideoWindowState extends State<DraggableFloatingVideoWin
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      // Live Video Frame
                       if (initialized)
                         FittedBox(
                           fit: BoxFit.cover,
@@ -300,7 +113,6 @@ class _DraggableFloatingVideoWindowState extends State<DraggableFloatingVideoWin
                           ),
                         ),
 
-                      // Minimal Interactive Overlay Controls
                       if (_showOverlayControls)
                         Container(
                           decoration: BoxDecoration(
@@ -316,7 +128,6 @@ class _DraggableFloatingVideoWindowState extends State<DraggableFloatingVideoWin
                           ),
                           child: Stack(
                             children: [
-                              // Top Row: Ep pill + Expand + Close
                               Positioned(
                                 top: 6,
                                 left: 8,
@@ -351,8 +162,6 @@ class _DraggableFloatingVideoWindowState extends State<DraggableFloatingVideoWin
                                   ],
                                 ),
                               ),
-
-                              // Center Play/Pause
                               Center(
                                 child: GestureDetector(
                                   onTap: pm.togglePlayPause,
@@ -362,7 +171,7 @@ class _DraggableFloatingVideoWindowState extends State<DraggableFloatingVideoWin
                                     decoration: BoxDecoration(
                                       shape: BoxShape.circle,
                                       color: Colors.black.withValues(alpha: 0.58),
-                                      border: Border.all(color: Colors.white.withValues(alpha: 0.55)),
+                                      border: Border.all(color: Colors.white.withValues(alpha: 0.6)),
                                     ),
                                     child: Icon(
                                       pm.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
@@ -376,7 +185,6 @@ class _DraggableFloatingVideoWindowState extends State<DraggableFloatingVideoWin
                           ),
                         ),
 
-                      // Live Progress Bar at bottom edge
                       Positioned(
                         left: 0,
                         right: 0,

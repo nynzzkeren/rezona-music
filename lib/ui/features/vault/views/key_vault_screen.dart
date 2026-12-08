@@ -177,8 +177,8 @@ class KeyVaultContent extends StatelessWidget {
                         child: _VaultStatBox(
                           icon: Icons.card_giftcard_rounded,
                           iconColor: LiquidGlassColors.emeraldBonus,
-                          label: 'Bonus Gratis',
-                          value: '${keyVault.bonusEpisodes} Ep',
+                          label: 'Bonus Aktif',
+                          value: '${keyVault.totalBonusEpisodes} Ep',
                         ),
                       ),
                       Container(
@@ -217,9 +217,9 @@ class KeyVaultContent extends StatelessWidget {
                         const SizedBox(width: 10),
                         Expanded(
                           child: Text(
-                            keyVault.bonusEpisodes > 0
-                                ? 'Kamu masih punya ${keyVault.bonusEpisodes} Bonus Episode Gratis! Langsung tonton tanpa potong Key.'
-                                : 'Aturan Spesial: Setiap pakai 1 Key buat buka episode, kamu otomatis dapat +3 Bonus Episode Gratis!',
+                            keyVault.totalBonusEpisodes > 0
+                                ? 'Kamu punya ${keyVault.totalBonusEpisodes} Bonus Episode aktif di ${keyVault.activeBonusSeriesCount} anime. Bonus berlaku khusus di anime tempat Key dipakai.'
+                                : 'Aturan Spesial: Setiap pakai 1 Key di sebuah anime, kamu dapat +3 Bonus Episode Gratis khusus untuk anime tersebut!',
                             style: const TextStyle(
                               color: LiquidGlassColors.pearlWhite,
                               fontSize: 12,

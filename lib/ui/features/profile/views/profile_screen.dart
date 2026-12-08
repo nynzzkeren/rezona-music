@@ -6,6 +6,7 @@ import '../../../../data/repositories/anime_repository.dart';
 import '../../../../data/repositories/auth_repository.dart';
 import '../../../../data/repositories/key_vault_repository.dart';
 import '../../../../data/services/rewarded_ad_service.dart';
+import '../../../../data/services/system_pip_island_service.dart';
 import '../../../core/theme/liquid_glass_theme.dart';
 import '../../../core/widgets/liquid_glass_widgets.dart';
 
@@ -16,11 +17,13 @@ class ProfileScreen extends StatelessWidget {
     required this.authRepo,
     required this.keyVault,
     required this.animeRepo,
+    required this.pipIslandService,
   });
 
   final AuthRepository authRepo;
   final KeyVaultRepository keyVault;
   final AnimeRepository animeRepo;
+  final SystemPipIslandService pipIslandService;
 
   Future<void> _watchAdAndClaim(
     BuildContext context, {
@@ -57,7 +60,7 @@ class ProfileScreen extends StatelessWidget {
     return SafeArea(
       bottom: false,
       child: ListenableBuilder(
-        listenable: Listenable.merge([authRepo, keyVault, animeRepo]),
+        listenable: Listenable.merge([authRepo, keyVault, animeRepo, pipIslandService]),
         builder: (context, _) {
           final user = authRepo.user;
 
@@ -85,7 +88,8 @@ class ProfileScreen extends StatelessWidget {
               // 2. Bespoke Frosted Metal Key Pass (Apple Wallet / Platinum Obsidian Aesthetic)
               _PlatinumKeyPassCard(
                 keys: keyVault.keys,
-                bonusEpisodes: keyVault.bonusEpisodes,
+                bonusEpisodes: keyVault.totalBonusEpisodes,
+                activeSeriesCount: keyVault.activeBonusSeriesCount,
                 unlockedCount: keyVault.unlockedCount,
               ),
 
@@ -158,7 +162,16 @@ class ProfileScreen extends StatelessWidget {
                     const _ProfileMenuRow(
                       icon: Icons.auto_awesome_outlined,
                       title: 'Aturan Bonus Episode',
-                      trailing: '1 Key → +3 Ep Gratis',
+                      trailing: '1 Key → +3 Ep (1 Anime)',
+                    ),
+                    Divider(height: 1, color: Colors.white.withValues(alpha: 0.08), indent: 52),
+                    _ProfileMenuRow(
+                      icon: Icons.picture_in_picture_alt_rounded,
+                      title: 'Dynamic Island Luar APK',
+                      trailing: pipIslandService.hasOverlayPermission
+                          ? 'Aktif'
+                          : 'Tap Aktifkan Izin',
+                      onTap: () => pipIslandService.requestOverlayPermission(),
                     ),
                     Divider(height: 1, color: Colors.white.withValues(alpha: 0.08), indent: 52),
                     const _ProfileMenuRow(
@@ -698,11 +711,13 @@ class _PlatinumKeyPassCard extends StatelessWidget {
   const _PlatinumKeyPassCard({
     required this.keys,
     required this.bonusEpisodes,
+    required this.activeSeriesCount,
     required this.unlockedCount,
   });
 
   final int keys;
   final int bonusEpisodes;
+  final int activeSeriesCount;
   final int unlockedCount;
 
   @override
@@ -796,7 +811,9 @@ class _PlatinumKeyPassCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   Text(
-                    bonusEpisodes > 0 ? 'BONUS AKTIF ($bonusEpisodes/3)' : 'BONUS 3 EPISODE',
+                    bonusEpisodes > 0
+                        ? 'BONUS AKTIF ($bonusEpisodes EP · $activeSeriesCount ANIME)'
+                        : 'BONUS 3 EP / ANIME',
                     style: TextStyle(
                       color: bonusEpisodes > 0
                           ? LiquidGlassColors.emeraldBonus
@@ -830,8 +847,8 @@ class _PlatinumKeyPassCard extends StatelessWidget {
           const SizedBox(height: 14),
           Text(
             bonusEpisodes > 0
-                ? 'Sisa $bonusEpisodes episode berikutnya langsung terbuka gratis tanpa memotong Key.'
-                : 'Setiap 1 Key yang digunakan otomatis membuka 3 episode berikutnya secara gratis.',
+                ? 'Kamu punya $bonusEpisodes bonus episode aktif (berlaku khusus di masing-masing anime yang dibuka).'
+                : 'Setiap 1 Key dipakai membuka 1 episode, otomatis gratis 3 episode berikutnya khusus di anime tersebut.',
             style: const TextStyle(
               color: LiquidGlassColors.softSilver,
               fontSize: 12,

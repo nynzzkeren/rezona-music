@@ -7,24 +7,33 @@ import 'package:video_player/video_player.dart';
 import '../../domain/models/anime_models.dart';
 import '../repositories/anime_repository.dart';
 import 'offline_download_service.dart';
+import 'system_pip_island_service.dart';
+import 'watch_party_service.dart';
 
 enum VideoFitMode { fit, fill }
 
-/// Singleton root playback manager so video NEVER closes when navigating back to Home!
-/// Powers:
-/// - Full Watch Screen (YouTube-style portrait & fullscreen landscape)
-/// - Top Dynamic Island live capsule (tap to toggle Draggable Floating Mini-Video Window)
-/// - Watch Progress Memory (auto-saves exact timestamp every 4 seconds)
-/// - Offline File playback when episode is downloaded
-/// - Hold-for-2x Speed & Subtitle customization state
+/// Singleton root playback manager:
+/// - Keeps video playing across in-app navigation (in-app mini floating window)
+/// - Bridges to Native Android Outside-APK Dynamic Island + Floating Video Window when user exits APK
+/// - Synchronizes live Play / Pause / Seek / Episode with Watch Party ("Nonton Bareng") rooms
+/// - Saves exact watched timestamp every 4 seconds & auto-resumes
+/// - Supports Offline MP4 playback & Hold-for-2x Speed
 class ActivePlaybackManager extends ChangeNotifier {
   ActivePlaybackManager({
     required this.animeRepo,
     required this.downloadService,
-  });
+    required this.watchPartyService,
+    required this.pipIslandService,
+  }) {
+    watchPartyService.getLocalPlaybackSnapshot = _buildSnapshot;
+    watchPartyService.onRemoteSync = _handleRemoteWatchPartySync;
+    pipIslandService.onOverlayReturnedToApp = _handleOverlayReturnedToApp;
+  }
 
   final AnimeRepository animeRepo;
   final OfflineDownloadService downloadService;
+  final WatchPartyService watchPartyService;
+  final SystemPipIslandService pipIslandService;
 
   VideoPlayerController? _controller;
   AnimeSeries? _series;
@@ -32,6 +41,7 @@ class ActivePlaybackManager extends ChangeNotifier {
   AnimeEpisode? _currentEpisode;
   AnimeStreamQuality? _selectedQuality;
   AnimeStreamSource? _selectedSource;
+  String _activeOfflineFilePath = '';
 
   bool _isInitializing = false;
   bool _isFullWatchOpen = false;
@@ -40,12 +50,6 @@ class ActivePlaybackManager extends ChangeNotifier {
   bool _autoNextEnabled = true;
   bool _isHolding2x = false;
 
-  // Subtitle preferences (works with Hardsub Indo + optional clean caption overlay / custom style)
-  bool _subtitleOverlayEnabled = true;
-  String _subtitleLanguage = 'Indonesia (Sub Indo)';
-  double _subtitleFontSize = 14.0;
-  bool _subtitleBgEnabled = true;
-
   double _normalSpeed = 1.0;
   double _volume = 1.0;
   VideoFitMode _fitMode = VideoFitMode.fit;
@@ -53,6 +57,7 @@ class ActivePlaybackManager extends ChangeNotifier {
   String? _resumedNotice;
 
   Timer? _progressSaveTimer;
+  int _lastNativeSyncMs = 0;
   VoidCallback? onEpisodeEndedAutoNext;
 
   VideoPlayerController? get controller => _controller;
@@ -71,17 +76,121 @@ class ActivePlaybackManager extends ChangeNotifier {
   bool get isHolding2x => _isHolding2x;
   bool get isPlaying => _controller?.value.isPlaying ?? false;
 
-  bool get subtitleOverlayEnabled => _subtitleOverlayEnabled;
-  String get subtitleLanguage => _subtitleLanguage;
-  double get subtitleFontSize => _subtitleFontSize;
-  bool get subtitleBgEnabled => _subtitleBgEnabled;
-
   double get playbackSpeed => _isHolding2x ? 2.0 : _normalSpeed;
   double get normalSpeed => _normalSpeed;
   double get volume => _volume;
   VideoFitMode get fitMode => _fitMode;
   String? get error => _error;
   String? get resumedNotice => _resumedNotice;
+
+  WatchPartySyncPayload? _buildSnapshot() {
+    if (!hasActiveVideo) return null;
+    return WatchPartySyncPayload(
+      action: 'sync_state',
+      series: _series,
+      episodeNumber: _currentEpisode!.episode,
+      positionMs: _controller?.value.position.inMilliseconds ?? 0,
+      isPlaying: isPlaying,
+      senderName: watchPartyService.nickname,
+    );
+  }
+
+  Future<void> _handleRemoteWatchPartySync(WatchPartySyncPayload payload) async {
+    final targetSeries = payload.series ?? _series;
+    if (targetSeries == null) return;
+
+    final sameEp = _series?.id == targetSeries.id &&
+        _currentEpisode?.episode == payload.episodeNumber &&
+        _controller != null &&
+        _controller!.value.isInitialized;
+
+    if (!sameEp) {
+      try {
+        final eps = await animeRepo.getEpisodesWithStreams(targetSeries.id);
+        final match = eps.cast<AnimeEpisode?>().firstWhere(
+              (e) => e != null && e.episode == payload.episodeNumber,
+              orElse: () => eps.isNotEmpty ? eps.first : null,
+            );
+        if (match != null) {
+          _series = targetSeries;
+          _episodes = eps;
+          _isFullWatchOpen = true;
+          _isFloatingWindowVisible = false;
+          notifyListeners();
+          await _loadAndPlayEpisode(
+            match,
+            overrideResumeAt: Duration(milliseconds: payload.positionMs),
+            autoPlay: payload.isPlaying,
+          );
+        }
+      } catch (_) {}
+      return;
+    }
+
+    final ctrl = _controller;
+    if (ctrl == null || !ctrl.value.isInitialized) return;
+
+    final driftMs = (ctrl.value.position.inMilliseconds - payload.positionMs).abs();
+    if (driftMs > 2600 || payload.action == 'seek') {
+      await ctrl.seekTo(Duration(milliseconds: payload.positionMs));
+    }
+    if (payload.isPlaying && !ctrl.value.isPlaying) {
+      await ctrl.play();
+    } else if (!payload.isPlaying && ctrl.value.isPlaying) {
+      await ctrl.pause();
+    }
+    _pushStateToNativeIsland(force: true);
+    notifyListeners();
+  }
+
+  void _handleOverlayReturnedToApp(int positionMs, bool shouldPlay, bool wasClosed) {
+    if (wasClosed) {
+      stopAndClose();
+      return;
+    }
+    final ctrl = _controller;
+    if (ctrl == null || !ctrl.value.isInitialized) return;
+    if (positionMs > 0 && positionMs < ctrl.value.duration.inMilliseconds) {
+      ctrl.seekTo(Duration(milliseconds: positionMs));
+    }
+    if (shouldPlay && !ctrl.value.isPlaying) {
+      ctrl.play();
+    } else if (!shouldPlay && ctrl.value.isPlaying) {
+      ctrl.pause();
+    }
+    notifyListeners();
+  }
+
+  void _pushStateToNativeIsland({bool force = false}) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (!force && now - _lastNativeSyncMs < 1500) return;
+    _lastNativeSyncMs = now;
+
+    if (!hasActiveVideo) {
+      pipIslandService.clearActiveStream();
+      return;
+    }
+
+    pipIslandService.updateActiveStreamForExit(
+      hasActiveVideo: true,
+      title: _series?.title ?? 'AetherAni',
+      episode: _currentEpisode?.episode ?? '1',
+      streamUrl: _isPlayingOffline ? '' : (_selectedSource?.url ?? ''),
+      offlineFilePath: _isPlayingOffline ? _activeOfflineFilePath : '',
+      positionMs: _controller?.value.position.inMilliseconds ?? 0,
+      isPlaying: isPlaying,
+    );
+  }
+
+  /// Called when app moves to background (`paused`) while outside-APK overlay permission is active
+  /// so the in-app audio doesn't double-play on top of the outside-APK Dynamic Island overlay!
+  void pauseForOutsideOverlayHandoff() {
+    if (!hasActiveVideo) return;
+    _pushStateToNativeIsland(force: true);
+    if (pipIslandService.hasOverlayPermission && (_controller?.value.isPlaying ?? false)) {
+      _controller?.pause();
+    }
+  }
 
   /// Starts or resumes an episode and opens the full YouTube-style Watch Screen.
   Future<void> openEpisode({
@@ -102,29 +211,23 @@ class ActivePlaybackManager extends ChangeNotifier {
 
     if (isSameEpisode) {
       if (!isPlaying) await _controller?.play();
+      _pushStateToNativeIsland(force: true);
       notifyListeners();
       return;
     }
 
     await _loadAndPlayEpisode(episode);
+    watchPartyService.broadcastCurrentSnapshot(action: 'episode');
   }
 
-  /// Minimizes the full Watch Screen into the Draggable Floating Video Window + Dynamic Island
-  /// WITHOUT stopping or closing the video!
+  /// Minimizes the full Watch Screen into the in-app floating mini-player WITHOUT closing the video.
   void minimizeToFloatingWindow() {
     _isFullWatchOpen = false;
     _isFloatingWindowVisible = true;
     notifyListeners();
   }
 
-  /// Toggles the Draggable Floating Video Window when user taps the Dynamic Island pill.
-  void toggleFloatingWindowFromIsland() {
-    if (!hasActiveVideo) return;
-    _isFloatingWindowVisible = !_isFloatingWindowVisible;
-    notifyListeners();
-  }
-
-  /// Re-expands from Floating Window or Dynamic Island back into the Full Watch Screen.
+  /// Re-expands from Floating Window back into the Full Watch Screen.
   void expandToFullWatch() {
     if (!hasActiveVideo) return;
     _isFloatingWindowVisible = false;
@@ -132,7 +235,7 @@ class ActivePlaybackManager extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Completely stops playback and closes the floating window + Dynamic Island.
+  /// Completely stops playback and closes all mini/overlay players.
   Future<void> stopAndClose() async {
     await _saveCurrentProgress();
     _progressSaveTimer?.cancel();
@@ -146,14 +249,20 @@ class ActivePlaybackManager extends ChangeNotifier {
     _episodes = const [];
     _selectedQuality = null;
     _selectedSource = null;
+    _activeOfflineFilePath = '';
     _isFullWatchOpen = false;
     _isFloatingWindowVisible = false;
     _isPlayingOffline = false;
     _error = null;
+    pipIslandService.clearActiveStream();
     notifyListeners();
   }
 
-  Future<void> _loadAndPlayEpisode(AnimeEpisode ep) async {
+  Future<void> _loadAndPlayEpisode(
+    AnimeEpisode ep, {
+    Duration? overrideResumeAt,
+    bool autoPlay = true,
+  }) async {
     await _saveCurrentProgress();
     _isInitializing = true;
     _error = null;
@@ -168,11 +277,17 @@ class ActivePlaybackManager extends ChangeNotifier {
     final offlineRec = downloadService.getRecord(s.id, ep.episode);
     if (offlineRec != null && File(offlineRec.filePath).existsSync()) {
       _isPlayingOffline = true;
-      await _initControllerFromFile(File(offlineRec.filePath));
+      _activeOfflineFilePath = offlineRec.filePath;
+      await _initControllerFromFile(
+        File(offlineRec.filePath),
+        resumeAt: overrideResumeAt,
+        autoPlay: autoPlay,
+      );
       return;
     }
 
     _isPlayingOffline = false;
+    _activeOfflineFilePath = '';
     AnimeEpisode resolved = ep;
     if (resolved.streams.isEmpty) {
       try {
@@ -206,10 +321,19 @@ class ActivePlaybackManager extends ChangeNotifier {
     _selectedQuality = preferredQuality;
     _selectedSource = preferredSource;
 
-    await switchSource(preferredSource, checkSavedResume: true);
+    await switchSource(
+      preferredSource,
+      resumeAt: overrideResumeAt,
+      checkSavedResume: overrideResumeAt == null,
+      autoPlay: autoPlay,
+    );
   }
 
-  Future<void> _initControllerFromFile(File file) async {
+  Future<void> _initControllerFromFile(
+    File file, {
+    Duration? resumeAt,
+    bool autoPlay = true,
+  }) async {
     final old = _controller;
     _controller = null;
     old?.removeListener(_onControllerTick);
@@ -217,7 +341,12 @@ class ActivePlaybackManager extends ChangeNotifier {
 
     try {
       final ctrl = VideoPlayerController.file(file);
-      await _finishControllerSetup(ctrl, checkSavedResume: true);
+      await _finishControllerSetup(
+        ctrl,
+        resumeAt: resumeAt,
+        checkSavedResume: resumeAt == null,
+        autoPlay: autoPlay,
+      );
     } catch (_) {
       _isInitializing = false;
       _error = 'Gagal memutar file offline.';
@@ -230,6 +359,7 @@ class ActivePlaybackManager extends ChangeNotifier {
     AnimeStreamQuality? quality,
     Duration? resumeAt,
     bool checkSavedResume = false,
+    bool autoPlay = true,
   }) async {
     final old = _controller;
     _controller = null;
@@ -239,6 +369,7 @@ class ActivePlaybackManager extends ChangeNotifier {
     _isInitializing = true;
     _error = null;
     _isPlayingOffline = false;
+    _activeOfflineFilePath = '';
     _selectedSource = source;
     if (quality != null) _selectedQuality = quality;
     notifyListeners();
@@ -250,7 +381,12 @@ class ActivePlaybackManager extends ChangeNotifier {
           'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0',
         },
       );
-      await _finishControllerSetup(ctrl, resumeAt: resumeAt, checkSavedResume: checkSavedResume);
+      await _finishControllerSetup(
+        ctrl,
+        resumeAt: resumeAt,
+        checkSavedResume: checkSavedResume,
+        autoPlay: autoPlay,
+      );
     } catch (_) {
       _isInitializing = false;
       _error = 'Gagal memutar server ${source.serverLabel}. Coba ganti server/resolusi.';
@@ -262,6 +398,7 @@ class ActivePlaybackManager extends ChangeNotifier {
     VideoPlayerController ctrl, {
     Duration? resumeAt,
     bool checkSavedResume = false,
+    bool autoPlay = true,
   }) async {
     await ctrl.initialize();
     await ctrl.setPlaybackSpeed(_normalSpeed);
@@ -282,11 +419,14 @@ class ActivePlaybackManager extends ChangeNotifier {
       await ctrl.seekTo(targetPos);
     }
 
-    await ctrl.play();
+    if (autoPlay) {
+      await ctrl.play();
+    }
     ctrl.addListener(_onControllerTick);
     _controller = ctrl;
     _isInitializing = false;
     _startProgressSaver();
+    _pushStateToNativeIsland(force: true);
     notifyListeners();
   }
 
@@ -326,6 +466,7 @@ class ActivePlaybackManager extends ChangeNotifier {
       } else if (pos < dur - const Duration(seconds: 3)) {
         _endedDispatched = false;
       }
+      _pushStateToNativeIsland();
     }
     notifyListeners();
   }
@@ -335,8 +476,12 @@ class ActivePlaybackManager extends ChangeNotifier {
     if (ctrl == null || !ctrl.value.isInitialized) return;
     if (ctrl.value.isPlaying) {
       ctrl.pause();
+      _pushStateToNativeIsland(force: true);
+      watchPartyService.broadcastCurrentSnapshot(action: 'pause');
     } else {
       ctrl.play();
+      _pushStateToNativeIsland(force: true);
+      watchPartyService.broadcastCurrentSnapshot(action: 'play');
     }
     notifyListeners();
   }
@@ -349,11 +494,27 @@ class ActivePlaybackManager extends ChangeNotifier {
         ? Duration.zero
         : (target > ctrl.value.duration ? ctrl.value.duration : target);
     ctrl.seekTo(clamped);
+    _pushStateToNativeIsland(force: true);
+    watchPartyService.broadcastPlaybackSync(
+      action: 'seek',
+      series: _series,
+      episodeNumber: _currentEpisode?.episode ?? '1',
+      positionMs: clamped.inMilliseconds,
+      isPlaying: ctrl.value.isPlaying,
+    );
     notifyListeners();
   }
 
   void seekTo(Duration position) {
     _controller?.seekTo(position);
+    _pushStateToNativeIsland(force: true);
+    watchPartyService.broadcastPlaybackSync(
+      action: 'seek',
+      series: _series,
+      episodeNumber: _currentEpisode?.episode ?? '1',
+      positionMs: position.inMilliseconds,
+      isPlaying: _controller?.value.isPlaying ?? false,
+    );
     notifyListeners();
   }
 
@@ -386,19 +547,6 @@ class ActivePlaybackManager extends ChangeNotifier {
 
   void toggleAutoNext() {
     _autoNextEnabled = !_autoNextEnabled;
-    notifyListeners();
-  }
-
-  void updateSubtitleSettings({
-    bool? enabled,
-    String? language,
-    double? fontSize,
-    bool? bgEnabled,
-  }) {
-    if (enabled != null) _subtitleOverlayEnabled = enabled;
-    if (language != null) _subtitleLanguage = language;
-    if (fontSize != null) _subtitleFontSize = fontSize;
-    if (bgEnabled != null) _subtitleBgEnabled = bgEnabled;
     notifyListeners();
   }
 

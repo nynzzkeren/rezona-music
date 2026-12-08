@@ -27,20 +27,46 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Generate Android Platform Folder & Apply R Icon
+      - name: Generate Android Platform, Inject Native Dynamic Island & Apply R Icon
         run: |
           if [ ! -d "android" ]; then
             flutter create --platforms=android --org com.aetherani --project-name aether_ani .
             rm -f test/widget_test.dart
           fi
-          MANIFEST="android/app/src/main/AndroidManifest.xml"
-          if ! grep -q "android.permission.INTERNET" "$MANIFEST"; then
-            sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <application|' "$MANIFEST"
-          fi
+          KT_DIR=$(dirname "$(find android/app/src/main -name 'MainActivity.kt' | head -n 1)")
+          cp android_native/MainActivity.kt "$KT_DIR/MainActivity.kt"
+          cp android_native/DynamicIslandOverlayService.kt "$KT_DIR/DynamicIslandOverlayService.kt"
           python3 -c "import PIL" 2>/dev/null || pip3 install --quiet pillow
           python3 - <<'EOF'
           import os
           from PIL import Image
+
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          with open(manifest_path, "r", encoding="utf-8") as f:
+              xml = f.read()
+
+          perms = [
+              '<uses-permission android:name="android.permission.INTERNET"/>',
+              '<uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>',
+          ]
+          for perm in perms:
+              if perm not in xml:
+                  xml = xml.replace("<application", f"{perm}\n    <application", 1)
+
+          if 'android:supportsPictureInPicture="true"' not in xml:
+              xml = xml.replace(
+                  'android:name=".MainActivity"',
+                  'android:name=".MainActivity"\n            android:supportsPictureInPicture="true"',
+                  1,
+              )
+
+          service_tag = '<service android:name=".DynamicIslandOverlayService" android:exported="false"/>'
+          if "DynamicIslandOverlayService" not in xml:
+              xml = xml.replace("</application>", f"        {service_tag}\n    </application>", 1)
+
+          with open(manifest_path, "w", encoding="utf-8") as f:
+              f.write(xml)
+
           if os.path.exists("assets/logo.png"):
               src = Image.open("assets/logo.png").convert("RGBA")
               sizes = {
@@ -66,8 +92,8 @@ jobs:
       - name: Run Unit Tests (Key Vault & Crypto)
         run: flutter test
 
-      - name: Build Release APK
-        run: flutter build apk --release
+      - name: Build Slim Release APK (Real ARM/ARM64 Devices + Tree-Shake Icons)
+        run: flutter build apk --release --target-platform android-arm,android-arm64 --tree-shake-icons
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4

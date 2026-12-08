@@ -5,21 +5,24 @@ import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../../../data/repositories/anime_repository.dart';
+import '../../../../data/repositories/auth_repository.dart';
 import '../../../../data/repositories/key_vault_repository.dart';
 import '../../../../data/services/active_playback_manager.dart';
 import '../../../../data/services/offline_download_service.dart';
+import '../../../../data/services/system_pip_island_service.dart';
+import '../../../../data/services/watch_party_service.dart';
 import '../../../../domain/models/anime_models.dart';
 import '../../../core/theme/liquid_glass_theme.dart';
 import '../../../core/widgets/liquid_glass_widgets.dart';
 import '../../vault/views/key_vault_screen.dart';
+import '../../watch_party/views/watch_party_sheet.dart';
 
 /// YouTube-Style Anime Watch Overlay driven by [ActivePlaybackManager].
-/// - Pressing Back or Minimize NEVER closes the video: it smoothly docks into
-///   the Draggable Floating Video Window + Top Dynamic Island!
-/// - Hold anywhere on the video for instant 2.0x Fast Forward (release to return to normal).
-/// - Subtitle settings sheet, Offline MP4 Download button, Quality/Mirror switcher,
-///   Double-Tap ±10s, Vertical Volume swipe, Fit/Fill zoom, Screen Lock, & Auto-Next.
-/// - Zero Skip OP / Skip Intro clutter.
+/// - Subtitle UI removed cleanly (AnimeLovers streams already carry Sub Indo).
+/// - Per-Anime Bonus (+3 free episodes scoped specifically to the unlocked anime series).
+/// - Live Watch Party ("Nonton Bareng") bar, floating reactions, & real-time sync.
+/// - Hold anywhere on video for instant 2.0x Fast Forward.
+/// - Bridges to Outside-APK Dynamic Island + Draggable Floating Video Window when user exits the APK.
 class AnimePlayerOverlay extends StatefulWidget {
   const AnimePlayerOverlay({
     super.key,
@@ -27,12 +30,18 @@ class AnimePlayerOverlay extends StatefulWidget {
     required this.animeRepo,
     required this.keyVault,
     required this.downloadService,
+    required this.watchPartyService,
+    required this.pipIslandService,
+    this.authRepo,
   });
 
   final ActivePlaybackManager playbackManager;
   final AnimeRepository animeRepo;
   final KeyVaultRepository keyVault;
   final OfflineDownloadService downloadService;
+  final WatchPartyService watchPartyService;
+  final SystemPipIslandService pipIslandService;
+  final AuthRepository? authRepo;
 
   @override
   State<AnimePlayerOverlay> createState() => _AnimePlayerOverlayState();
@@ -44,6 +53,7 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
   bool _isLocked = false;
   bool _synopsisExpanded = false;
 
+  final TextEditingController _inlineChatCtrl = TextEditingController();
   String? _seekFeedbackText;
   double? _activeVolumeHud;
   Timer? _hudTimer;
@@ -61,6 +71,7 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
     if (widget.playbackManager.onEpisodeEndedAutoNext == _handleAutoNextEpisode) {
       widget.playbackManager.onEpisodeEndedAutoNext = null;
     }
+    _inlineChatCtrl.dispose();
     _hudTimer?.cancel();
     _feedbackTimer?.cancel();
     _restorePortraitSystemUi();
@@ -123,7 +134,6 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
     final current = pm.currentEpisode;
     if (series == null || current == null || ep.episode == current.episode) return;
 
-    // Offline downloaded episodes can always be played right away
     final isOffline = widget.downloadService.isDownloaded(series.id, ep.episode);
     if (!isOffline) {
       final outcome = await widget.keyVault.unlockEpisode(series.id, ep.episode);
@@ -142,11 +152,11 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
 
       if (outcome.status == UnlockEpisodeStatus.unlockedWithKeyPlusBonus) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
+          SnackBar(
             backgroundColor: LiquidGlassColors.slateSurface,
             content: Text(
-              '1 Key terpakai — Bonus 3 Episode Gratis aktif.',
-              style: TextStyle(color: LiquidGlassColors.emeraldBonus, fontWeight: FontWeight.w700),
+              '1 Key terpakai — +3 Bonus Episode aktif khusus di ${series.title}.',
+              style: const TextStyle(color: LiquidGlassColors.emeraldBonus, fontWeight: FontWeight.w700),
             ),
           ),
         );
@@ -313,7 +323,54 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
                     ),
                   ),
 
-                // 2. Hold-for-2x Speed Top-Center Indicator Pill
+                // 2. Watch Party Floating Emoji Reactions Overlay
+                Positioned(
+                  right: 14,
+                  bottom: 44,
+                  child: ListenableBuilder(
+                    listenable: widget.watchPartyService,
+                    builder: (context, _) {
+                      final reactions = widget.watchPartyService.activeReactions;
+                      if (reactions.isEmpty) return const SizedBox.shrink();
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        mainAxisSize: MainAxisSize.min,
+                        children: reactions.take(4).map((r) {
+                          return Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: TweenAnimationBuilder<double>(
+                              tween: Tween<double>(begin: 0.0, end: 1.0),
+                              duration: const Duration(milliseconds: 350),
+                              curve: Curves.elasticOut,
+                              builder: (context, val, child) => Transform.scale(
+                                scale: val,
+                                child: child,
+                              ),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.65),
+                                  borderRadius: BorderRadius.circular(99),
+                                  border: Border.all(color: Colors.white24),
+                                ),
+                                child: Text(
+                                  '${r.emoji} ${r.senderName}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      );
+                    },
+                  ),
+                ),
+
+                // 3. Hold-for-2x Speed Top-Center Indicator Pill
                 if (pm.isHolding2x)
                   Positioned(
                     top: 14,
@@ -346,7 +403,7 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
                     ),
                   ),
 
-                // 3. Subtle Subtitle Status / Resume Pill (when HUD hidden or resumed)
+                // 4. Resume Timestamp Notice Pill
                 if (!pm.isHolding2x && pm.resumedNotice != null && _showHud)
                   Positioned(
                     top: 46,
@@ -372,7 +429,7 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
                     ),
                   ),
 
-                // 4. Double-Tap Seek Feedback Badge
+                // 5. Double-Tap Seek Feedback Badge
                 if (_seekFeedbackText != null)
                   Center(
                     child: Container(
@@ -393,7 +450,7 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
                     ),
                   ),
 
-                // 5. Vertical Swipe Volume HUD Pill
+                // 6. Vertical Swipe Volume HUD Pill
                 if (_activeVolumeHud != null)
                   Center(
                     child: Container(
@@ -417,7 +474,7 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
                     ),
                   ),
 
-                // 6. Locked Screen Unlock Pill
+                // 7. Locked Screen Unlock Pill
                 if (_showHud && _isLocked)
                   Positioned(
                     left: 16,
@@ -442,7 +499,7 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
                     ),
                   ),
 
-                // 7. Main Video Controls HUD (NO Skip OP / Skip Intro!)
+                // 8. Main Video Controls HUD (Clean: NO Subtitle button, NO Skip OP!)
                 if (_showHud && !_isLocked && !pm.isHolding2x)
                   Container(
                     decoration: BoxDecoration(
@@ -459,20 +516,18 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        // Top Video Overlay Bar (Minimize to Floating Window, Title, Subtitle, Lock, Zoom, Quality)
+                        // Top Video Overlay Bar
                         Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
                           child: Row(
                             children: [
                               IconButton(
-                                icon: Icon(
-                                  _isFullscreen
-                                      ? Icons.keyboard_arrow_down_rounded
-                                      : Icons.keyboard_arrow_down_rounded,
+                                icon: const Icon(
+                                  Icons.keyboard_arrow_down_rounded,
                                   color: Colors.white,
                                   size: 26,
                                 ),
-                                tooltip: _isFullscreen ? 'Keluar Fullscreen' : 'Kecilkan ke Layar Melayang',
+                                tooltip: _isFullscreen ? 'Keluar Fullscreen' : 'Kecilkan Video',
                                 onPressed: _handleMinimizeToHome,
                               ),
                               Expanded(
@@ -488,15 +543,13 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
                                 ),
                               ),
                               IconButton(
-                                icon: Icon(
-                                  Icons.subtitles_rounded,
-                                  color: pm.subtitleOverlayEnabled
-                                      ? LiquidGlassColors.cyanPrism
-                                      : Colors.white70,
-                                  size: 20,
+                                icon: const Icon(Icons.groups_rounded, color: LiquidGlassColors.cyanPrism, size: 21),
+                                tooltip: 'Nonton Bareng',
+                                onPressed: () => showWatchPartyBottomSheet(
+                                  context: context,
+                                  watchPartyService: widget.watchPartyService,
+                                  authRepo: widget.authRepo,
                                 ),
-                                tooltip: 'Pengaturan Subtitle',
-                                onPressed: _showSubtitleSheet,
                               ),
                               IconButton(
                                 icon: const Icon(Icons.lock_outline_rounded, color: Colors.white, size: 19),
@@ -557,7 +610,7 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
                                   decoration: BoxDecoration(
                                     shape: BoxShape.circle,
                                     color: Colors.black.withValues(alpha: 0.48),
-                                    border: Border.all(color: Colors.white.withValues(alpha: 0.6)),
+                                    border: Border.all(color: Colors.white.withValues(alpha: 0.65)),
                                   ),
                                   child: Icon(
                                     playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
@@ -574,7 +627,7 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
                             ],
                           ),
 
-                        // Bottom Progress + Fullscreen (Clean, no Skip OP!)
+                        // Bottom Progress + Fullscreen
                         Padding(
                           padding: const EdgeInsets.fromLTRB(12, 0, 8, 6),
                           child: dur.inMilliseconds > 0
@@ -635,10 +688,30 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: widget.playbackManager,
+      listenable: Listenable.merge([widget.playbackManager, widget.pipIslandService]),
       builder: (context, _) {
         final pm = widget.playbackManager;
-        if (!pm.hasActiveVideo || !pm.isFullWatchOpen) {
+        if (!pm.hasActiveVideo) {
+          return const SizedBox.shrink();
+        }
+
+        // If Android entered native Picture-in-Picture fallback outside APK, render clean edge-to-edge video!
+        if (widget.pipIslandService.isInSystemPip) {
+          final ctrl = pm.controller;
+          return Scaffold(
+            backgroundColor: Colors.black,
+            body: Center(
+              child: (ctrl != null && ctrl.value.isInitialized)
+                  ? AspectRatio(
+                      aspectRatio: ctrl.value.aspectRatio,
+                      child: VideoPlayer(ctrl),
+                    )
+                  : const CircularProgressIndicator(color: LiquidGlassColors.cyanPrism),
+            ),
+          );
+        }
+
+        if (!pm.isFullWatchOpen) {
           return const SizedBox.shrink();
         }
 
@@ -674,13 +747,13 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
                     child: _buildVideoStage(pm),
                   ),
 
-                  // 2. Scrollable Watch Sheet Below Player
+                  // 2. Scrollable Frosted Liquid Glass Watch Sheet Below Player
                   Expanded(
                     child: LiquidGlassAmbientBackdrop(
                       child: ListView(
                         padding: const EdgeInsets.fromLTRB(16, 14, 16, 36),
                         children: [
-                          // Title & Key Pill
+                          // Title & Per-Series Key/Bonus Pill
                           Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
@@ -699,7 +772,7 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
                                     ),
                                     const SizedBox(height: 4),
                                     Text(
-                                      'Episode ${currentEp.episode} · ${series.studio} · ★ ${series.score} · Tahan layar untuk 2x',
+                                      'Episode ${currentEp.episode} · ${series.studio} · Tahan video = 2.0x',
                                       style: const TextStyle(
                                         color: LiquidGlassColors.softSilver,
                                         fontSize: 11.5,
@@ -713,7 +786,8 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
                                 listenable: widget.keyVault,
                                 builder: (context, _) => KeyVaultStatusPill(
                                   keys: widget.keyVault.keys,
-                                  bonusEpisodes: widget.keyVault.bonusEpisodes,
+                                  bonusEpisodes: widget.keyVault.bonusForSeries(series.id),
+                                  bonusLabelPrefix: 'Ep Ini',
                                   onTap: () => showKeyVaultBottomSheet(
                                     context: context,
                                     keyVault: widget.keyVault,
@@ -724,13 +798,55 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
                           ),
                           const SizedBox(height: 14),
 
-                          // YouTube-Style Horizontal Action Pills:
-                          // Bookmark | Download Offline | Subtitle | Speed | Quality | Auto-Next | Minimize PiP
+                          // YouTube-Style Frosted Action Pills:
+                          // Nobar | Bookmark | Download Offline | Dynamic Island Luar APK | Speed | Quality | Auto-Next
                           SizedBox(
                             height: 38,
                             child: ListView(
                               scrollDirection: Axis.horizontal,
                               children: [
+                                // Nonton Bareng (Watch Party)
+                                ListenableBuilder(
+                                  listenable: widget.watchPartyService,
+                                  builder: (context, _) {
+                                    final wp = widget.watchPartyService;
+                                    return LiquidGlassPill(
+                                      isActive: wp.isInRoom,
+                                      onTap: () => showWatchPartyBottomSheet(
+                                        context: context,
+                                        watchPartyService: wp,
+                                        authRepo: widget.authRepo,
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            Icons.groups_rounded,
+                                            size: 16,
+                                            color: wp.isInRoom
+                                                ? LiquidGlassColors.emeraldBonus
+                                                : LiquidGlassColors.cyanPrism,
+                                          ),
+                                          const SizedBox(width: 5),
+                                          Text(
+                                            wp.isInRoom
+                                                ? 'Room ${wp.roomCode} (${wp.memberCount})'
+                                                : 'Nonton Bareng',
+                                            style: TextStyle(
+                                              color: wp.isInRoom
+                                                  ? LiquidGlassColors.emeraldBonus
+                                                  : Colors.white,
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                  },
+                                ),
+                                const SizedBox(width: 8),
+
                                 // Bookmark
                                 ListenableBuilder(
                                   listenable: widget.animeRepo,
@@ -804,19 +920,43 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
                                 ),
                                 const SizedBox(width: 8),
 
-                                // Subtitle
+                                // Outside-APK Dynamic Island Permission Toggle
                                 LiquidGlassPill(
-                                  isActive: pm.subtitleOverlayEnabled,
-                                  onTap: _showSubtitleSheet,
+                                  isActive: widget.pipIslandService.hasOverlayPermission,
+                                  onTap: () async {
+                                    if (widget.pipIslandService.hasOverlayPermission) {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        const SnackBar(
+                                          backgroundColor: LiquidGlassColors.slateSurface,
+                                          content: Text(
+                                            'Dynamic Island Luar APK sudah aktif! Tekan tombol Home HP saat nonton untuk mencobanya.',
+                                            style: TextStyle(color: LiquidGlassColors.emeraldBonus, fontWeight: FontWeight.w700),
+                                          ),
+                                        ),
+                                      );
+                                    } else {
+                                      await widget.pipIslandService.requestOverlayPermission();
+                                    }
+                                  },
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      const Icon(Icons.subtitles_rounded, size: 15, color: Colors.white),
+                                      Icon(
+                                        Icons.picture_in_picture_alt_rounded,
+                                        size: 15,
+                                        color: widget.pipIslandService.hasOverlayPermission
+                                            ? LiquidGlassColors.emeraldBonus
+                                            : LiquidGlassColors.amberKey,
+                                      ),
                                       const SizedBox(width: 5),
                                       Text(
-                                        pm.subtitleOverlayEnabled ? 'Sub Indo' : 'Sub: OFF',
-                                        style: const TextStyle(
-                                          color: Colors.white,
+                                        widget.pipIslandService.hasOverlayPermission
+                                            ? 'Island Luar: ON'
+                                            : 'Aktifkan Island Luar',
+                                        style: TextStyle(
+                                          color: widget.pipIslandService.hasOverlayPermission
+                                              ? LiquidGlassColors.emeraldBonus
+                                              : Colors.white,
                                           fontSize: 12,
                                           fontWeight: FontWeight.w700,
                                         ),
@@ -869,33 +1009,121 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
                                     ),
                                   ),
                                 ),
-                                const SizedBox(width: 8),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 16),
 
-                                // Floating Mini-Player button
-                                LiquidGlassPill(
-                                  onTap: _handleMinimizeToHome,
-                                  child: const Row(
-                                    mainAxisSize: MainAxisSize.min,
+                          // Inline Live Watch Party Bar (Shown automatically when user is in a Nobar Room!)
+                          ListenableBuilder(
+                            listenable: widget.watchPartyService,
+                            builder: (context, _) {
+                              final wp = widget.watchPartyService;
+                              if (!wp.isInRoom) return const SizedBox.shrink();
+                              final lastMsg = wp.messages.isNotEmpty ? wp.messages.last : null;
+                              return Padding(
+                                padding: const EdgeInsets.only(bottom: 16),
+                                child: LiquidGlassCard(
+                                  borderRadius: 20,
+                                  padding: const EdgeInsets.all(12),
+                                  tintColor: const Color(0xFF38BDF8),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
-                                      Icon(Icons.picture_in_picture_alt_rounded, size: 15, color: Colors.white),
-                                      SizedBox(width: 5),
-                                      Text(
-                                        'Melayang',
-                                        style: TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w700,
+                                      Row(
+                                        children: [
+                                          const Icon(Icons.sensors_rounded, color: LiquidGlassColors.emeraldBonus, size: 16),
+                                          const SizedBox(width: 6),
+                                          Text(
+                                            'NOBAR ROOM ${wp.roomCode} · ${wp.memberCount} ONLINE',
+                                            style: const TextStyle(
+                                              color: LiquidGlassColors.pureWhite,
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                          const Spacer(),
+                                          for (final emoji in ['🔥', '😭', '🤣', '🤯'])
+                                            Padding(
+                                              padding: const EdgeInsets.only(left: 6),
+                                              child: GestureDetector(
+                                                onTap: () => wp.sendReaction(emoji),
+                                                child: Text(emoji, style: const TextStyle(fontSize: 16)),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                      if (lastMsg != null) ...[
+                                        const SizedBox(height: 6),
+                                        Text(
+                                          lastMsg.isSystem
+                                              ? lastMsg.text
+                                              : '${lastMsg.senderName}: ${lastMsg.text}',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: LiquidGlassColors.pearlWhite,
+                                            fontSize: 12,
+                                          ),
                                         ),
+                                      ],
+                                      const SizedBox(height: 8),
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: SizedBox(
+                                              height: 36,
+                                              child: TextField(
+                                                controller: _inlineChatCtrl,
+                                                style: const TextStyle(color: Colors.white, fontSize: 12.5),
+                                                onSubmitted: (val) {
+                                                  wp.sendChat(val);
+                                                  _inlineChatCtrl.clear();
+                                                },
+                                                decoration: InputDecoration(
+                                                  hintText: 'Ketik chat nobar...',
+                                                  hintStyle: const TextStyle(
+                                                    color: LiquidGlassColors.smokySilver,
+                                                    fontSize: 12,
+                                                  ),
+                                                  filled: true,
+                                                  fillColor: Colors.black.withValues(alpha: 0.28),
+                                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                                                  border: OutlineInputBorder(
+                                                    borderRadius: BorderRadius.circular(14),
+                                                    borderSide: BorderSide.none,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          LiquidGlassPill(
+                                            isActive: true,
+                                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                            onTap: () {
+                                              wp.sendChat(_inlineChatCtrl.text);
+                                              _inlineChatCtrl.clear();
+                                            },
+                                            child: const Text(
+                                              'Kirim',
+                                              style: TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 11.5,
+                                                fontWeight: FontWeight.w800,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ],
                                   ),
                                 ),
-                              ],
-                            ),
+                              );
+                            },
                           ),
-                          const SizedBox(height: 18),
 
-                          // Episode Switcher Grid
+                          // Episode Switcher Grid (Per-Anime Bonus Scoped!)
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
@@ -910,7 +1138,7 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
                               TextButton(
                                 onPressed: _handleAutoNextEpisode,
                                 child: const Text(
-                                  'Episode Berikutnya →',
+                                  'Episode Berikutnya',
                                   style: TextStyle(
                                     color: LiquidGlassColors.cyanPrism,
                                     fontSize: 12.5,
@@ -925,6 +1153,7 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
                           ListenableBuilder(
                             listenable: Listenable.merge([widget.keyVault, widget.downloadService]),
                             builder: (context, _) {
+                              final hasBonusForThisSeries = widget.keyVault.bonusForSeries(series.id) > 0;
                               return Wrap(
                                 spacing: 8,
                                 runSpacing: 8,
@@ -932,7 +1161,6 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
                                   final isCurrent = ep.episode == currentEp.episode;
                                   final unlocked = widget.keyVault.isEpisodeUnlocked(series.id, ep.episode);
                                   final downloaded = widget.downloadService.isDownloaded(series.id, ep.episode);
-                                  final hasBonus = widget.keyVault.bonusEpisodes > 0;
                                   return GestureDetector(
                                     onTap: () => _selectEpisode(ep),
                                     child: Container(
@@ -941,16 +1169,16 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
                                       decoration: BoxDecoration(
                                         color: isCurrent
                                             ? LiquidGlassColors.pureWhite
-                                            : LiquidGlassColors.glassElevated,
-                                        borderRadius: BorderRadius.circular(12),
+                                            : Colors.white.withValues(alpha: 0.12),
+                                        borderRadius: BorderRadius.circular(14),
                                         border: Border.all(
                                           color: isCurrent
                                               ? LiquidGlassColors.pureWhite
                                               : downloaded
                                                   ? LiquidGlassColors.emeraldBonus.withValues(alpha: 0.65)
                                                   : unlocked
-                                                      ? LiquidGlassColors.cyanPrism.withValues(alpha: 0.5)
-                                                      : LiquidGlassColors.borderSubtle,
+                                                      ? LiquidGlassColors.cyanPrism.withValues(alpha: 0.55)
+                                                      : Colors.white.withValues(alpha: 0.24),
                                         ),
                                       ),
                                       child: Column(
@@ -974,7 +1202,7 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
                                                     ? 'OFFLINE'
                                                     : unlocked
                                                         ? 'OPEN'
-                                                        : (hasBonus ? 'BONUS' : '1 KEY'),
+                                                        : (hasBonusForThisSeries ? 'BONUS' : '1 KEY'),
                                             style: TextStyle(
                                               color: isCurrent
                                                   ? LiquidGlassColors.obsidianBlack.withValues(alpha: 0.7)
@@ -982,7 +1210,7 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
                                                       ? LiquidGlassColors.emeraldBonus
                                                       : unlocked
                                                           ? LiquidGlassColors.cyanPrism
-                                                          : (hasBonus
+                                                          : (hasBonusForThisSeries
                                                               ? LiquidGlassColors.emeraldBonus
                                                               : LiquidGlassColors.amberKey),
                                               fontSize: 9,
@@ -1008,12 +1236,11 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 const Text(
-                                  'SINOPSIS',
+                                  'Sinopsis',
                                   style: TextStyle(
-                                    color: LiquidGlassColors.softSilver,
-                                    fontSize: 11,
+                                    color: LiquidGlassColors.cyanPrism,
+                                    fontSize: 12,
                                     fontWeight: FontWeight.w800,
-                                    letterSpacing: 1.0,
                                   ),
                                 ),
                                 const SizedBox(height: 6),
@@ -1022,7 +1249,7 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
                                   maxLines: _synopsisExpanded ? 40 : 3,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
-                                    color: LiquidGlassColors.softSilver,
+                                    color: LiquidGlassColors.pearlWhite,
                                     fontSize: 12.5,
                                     height: 1.5,
                                   ),
@@ -1038,124 +1265,6 @@ class _AnimePlayerOverlayState extends State<AnimePlayerOverlay> {
               ),
             ),
           ),
-        );
-      },
-    );
-  }
-
-  void _showSubtitleSheet() {
-    final pm = widget.playbackManager;
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: LiquidGlassColors.obsidianSurface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (sheetCtx) {
-        return ListenableBuilder(
-          listenable: pm,
-          builder: (context, _) {
-            return SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Center(
-                      child: Container(
-                        width: 40,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: Colors.white24,
-                          borderRadius: BorderRadius.circular(99),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    const Text(
-                      'Pengaturan Subtitle',
-                      style: TextStyle(
-                        color: LiquidGlassColors.pureWhite,
-                        fontSize: 17,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    const Text(
-                      'Stream AnimeLovers sudah menyertakan Hardsub Bahasa Indonesia. Atur preferensi track & ukuran tampilan di sini.',
-                      style: TextStyle(color: LiquidGlassColors.smokySilver, fontSize: 12),
-                    ),
-                    const SizedBox(height: 14),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      activeColor: LiquidGlassColors.cyanPrism,
-                      title: const Text(
-                        'Aktifkan Track Subtitle',
-                        style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 14),
-                      ),
-                      subtitle: Text(
-                        pm.subtitleLanguage,
-                        style: const TextStyle(color: LiquidGlassColors.cyanPrism, fontSize: 12),
-                      ),
-                      value: pm.subtitleOverlayEnabled,
-                      onChanged: (v) => pm.updateSubtitleSettings(enabled: v),
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      children: [
-                        'Indonesia (Sub Indo)',
-                        'Indonesia (Karaoke OP/ED)',
-                        'Nonaktif (Raw)',
-                      ].map((lang) {
-                        final selected = pm.subtitleLanguage == lang;
-                        return LiquidGlassPill(
-                          isActive: selected,
-                          onTap: () => pm.updateSubtitleSettings(
-                            language: lang,
-                            enabled: !lang.startsWith('Nonaktif'),
-                          ),
-                          child: Text(
-                            lang,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: 14),
-                    Row(
-                      children: [
-                        const Text(
-                          'Ukuran Teks',
-                          style: TextStyle(color: LiquidGlassColors.softSilver, fontSize: 12.5, fontWeight: FontWeight.w700),
-                        ),
-                        Expanded(
-                          child: Slider(
-                            value: pm.subtitleFontSize,
-                            min: 12,
-                            max: 20,
-                            divisions: 4,
-                            activeColor: LiquidGlassColors.cyanPrism,
-                            label: '${pm.subtitleFontSize.round()}pt',
-                            onChanged: (v) => pm.updateSubtitleSettings(fontSize: v),
-                          ),
-                        ),
-                        Text(
-                          '${pm.subtitleFontSize.round()}pt',
-                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 12),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
         );
       },
     );
