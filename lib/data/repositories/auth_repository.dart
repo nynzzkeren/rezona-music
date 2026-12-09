@@ -54,6 +54,7 @@ class AuthRepository extends ChangeNotifier {
   static const String _kCurrentUserKey = 'aether_current_user_v1';
   static const String _kRegisteredEmailsKey = 'aether_registered_accounts_v1';
   static const String _kGuestNameKey = 'aether_guest_display_name_v1';
+  static const String _kGatePassedKey = 'aether_entry_gate_passed_v1';
   static const String _kAvatarPathKey = 'aether_profile_avatar_path_v1';
   static const String _kBannerPathKey = 'aether_profile_banner_path_v1';
   static const String _kBannerColor1Key = 'aether_profile_banner_c1_v1';
@@ -69,7 +70,10 @@ class AuthRepository extends ChangeNotifier {
   Color _bannerPrimaryColor = const Color(0xFF1D4ED8);
   Color _bannerSecondaryColor = const Color(0xFF4C1D95);
   bool _initialized = false;
+  bool _gatePassed = false;
 
+  bool get gatePassed => _gatePassed;
+  bool get isTester => _user?.provider == 'tester';
   AetherUser? get user => _user;
   bool get isSignedIn => _user != null;
   bool get isInitialized => _initialized;
@@ -111,6 +115,7 @@ class AuthRepository extends ChangeNotifier {
       } catch (_) {}
     }
     _guestName = prefs.getString(_kGuestNameKey) ?? 'Nakama';
+    _gatePassed = prefs.getBool(_kGatePassedKey) ?? (_user != null);
 
     final savedAvatar = prefs.getString(_kAvatarPathKey);
     if (savedAvatar != null && File(savedAvatar).existsSync()) {
@@ -356,16 +361,41 @@ class AuthRepository extends ChangeNotifier {
     );
   }
 
+  /// Enter the app as a Guest (no account, local data only).
+  Future<void> continueAsGuest() async {
+    _gatePassed = true;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kGatePassedKey, true);
+    notifyListeners();
+  }
+
+  /// Enter the app with a local Tester account (for demo/testing).
+  Future<void> continueAsTester() async {
+    await _setActiveUser(
+      AetherUser(
+        uid: 'tester_local',
+        email: 'tester@aetherani.app',
+        displayName: 'Tester',
+        provider: 'tester',
+        joinedAtMs: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
+  }
+
   Future<void> signOut() async {
     _user = null;
+    _gatePassed = false;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_kCurrentUserKey);
+    await prefs.setBool(_kGatePassedKey, false);
     notifyListeners();
   }
 
   Future<void> _setActiveUser(AetherUser nextUser) async {
     _user = nextUser;
+    _gatePassed = true;
     final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kGatePassedKey, true);
     await prefs.setString(_kCurrentUserKey, jsonEncode(nextUser.toJson()));
     notifyListeners();
   }

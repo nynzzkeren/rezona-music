@@ -90,6 +90,16 @@ class KeyVaultRepository extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// One-time starter keys for the Tester account.
+  Future<void> grantTesterKeys({int amount = 20}) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool('vault_tester_granted_v1') ?? false) return;
+    _keys += amount;
+    await prefs.setBool('vault_tester_granted_v1', true);
+    await _persist();
+    notifyListeners();
+  }
+
   bool isEpisodeUnlocked(int seriesId, String episodeNumber) {
     return _unlockedEpisodes.contains('$seriesId:$episodeNumber');
   }

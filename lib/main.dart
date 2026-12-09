@@ -15,6 +15,7 @@ import 'data/services/watch_party_service.dart';
 import 'ui/core/theme/liquid_glass_theme.dart';
 import 'ui/core/widgets/dynamic_island_floating_player.dart';
 import 'ui/core/widgets/liquid_glass_widgets.dart';
+import 'ui/features/auth/views/auth_gate_screen.dart';
 import 'ui/features/chat/views/global_chat_sheet.dart';
 import 'ui/features/history/views/history_screen.dart';
 import 'ui/features/home/views/home_screen.dart';
@@ -101,15 +102,23 @@ class AetherAniApp extends StatelessWidget {
       title: 'AetherAni',
       debugShowCheckedModeBanner: false,
       theme: buildLiquidGlassTheme(),
-      home: AetherAniRootShell(
-        animeRepo: animeRepo,
-        keyVault: keyVault,
-        authRepo: authRepo,
-        downloadService: downloadService,
-        watchPartyService: watchPartyService,
-        pipIslandService: pipIslandService,
-        globalChatService: globalChatService,
-        playbackManager: playbackManager,
+      home: ListenableBuilder(
+        listenable: authRepo,
+        builder: (context, _) {
+          if (!authRepo.gatePassed) {
+            return AuthGateScreen(authRepo: authRepo, keyVault: keyVault);
+          }
+          return AetherAniRootShell(
+            animeRepo: animeRepo,
+            keyVault: keyVault,
+            authRepo: authRepo,
+            downloadService: downloadService,
+            watchPartyService: watchPartyService,
+            pipIslandService: pipIslandService,
+            globalChatService: globalChatService,
+            playbackManager: playbackManager,
+          );
+        },
       ),
     );
   }
