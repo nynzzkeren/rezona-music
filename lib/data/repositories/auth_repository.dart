@@ -4,8 +4,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import 'package:image_picker/image_picker.dart';
-import 'package:path_provider/path_provider.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class AetherUser {
@@ -60,7 +59,8 @@ class AuthRepository extends ChangeNotifier {
   static const String _kBannerColor1Key = 'aether_profile_banner_c1_v1';
   static const String _kBannerColor2Key = 'aether_profile_banner_c2_v1';
 
-  final ImagePicker _picker = ImagePicker();
+  static const MethodChannel _nativeChannel =
+      MethodChannel('com.aetherani/system_pip_island');
 
   AetherUser? _user;
   String _guestName = 'Nakama';
@@ -131,17 +131,20 @@ class AuthRepository extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Picks a custom Profile Avatar from Gallery (supports JPG, PNG, WebP, and animated GIF!).
+  /// Picks a custom Profile Avatar from Gallery via Native Android SAF (supports JPG, PNG, WebP, and animated GIF!).
   Future<bool> pickAvatarFromGallery() async {
     try {
-      // Do NOT set imageQuality/maxWidth so animated GIFs keep all frames intact!
-      final picked = await _picker.pickImage(source: ImageSource.gallery);
-      if (picked == null) return false;
+      final savedPath = await _nativeChannel.invokeMethod<String>(
+        'pickGalleryMedia',
+        {'prefix': 'avatar'},
+      );
+      if (savedPath == null || savedPath.isEmpty || !File(savedPath).existsSync()) {
+        return false;
+      }
 
-      final savedFile = await _copyMediaFile(picked, prefix: 'avatar');
-      _avatarPath = savedFile.path;
+      _avatarPath = savedPath;
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_kAvatarPathKey, savedFile.path);
+      await prefs.setString(_kAvatarPathKey, savedPath);
       notifyListeners();
       return true;
     } catch (_) {
@@ -152,20 +155,23 @@ class AuthRepository extends ChangeNotifier {
   /// Picks a custom Profile Banner from Gallery (supports animated GIF + extracts dominant UI colors!).
   Future<bool> pickBannerFromGallery() async {
     try {
-      // Important: omit maxWidth/imageQuality so animated .gif bytes stay 100% animated!
-      final picked = await _picker.pickImage(source: ImageSource.gallery);
-      if (picked == null) return false;
+      final savedPath = await _nativeChannel.invokeMethod<String>(
+        'pickGalleryMedia',
+        {'prefix': 'banner'},
+      );
+      if (savedPath == null || savedPath.isEmpty || !File(savedPath).existsSync()) {
+        return false;
+      }
 
-      final savedFile = await _copyMediaFile(picked, prefix: 'banner');
-      final bytes = await savedFile.readAsBytes();
+      final bytes = await File(savedPath).readAsBytes();
       final palette = await _extractDominantColors(bytes);
 
-      _bannerPath = savedFile.path;
+      _bannerPath = savedPath;
       _bannerPrimaryColor = palette.primary;
       _bannerSecondaryColor = palette.secondary;
 
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_kBannerPathKey, savedFile.path);
+      await prefs.setString(_kBannerPathKey, savedPath);
       // ignore: deprecated_member_use
       await prefs.setInt(_kBannerColor1Key, _bannerPrimaryColor.value);
       // ignore: deprecated_member_use
@@ -184,28 +190,6 @@ class AuthRepository extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_kBannerPathKey);
     notifyListeners();
-  }
-
-  Future<File> _copyMediaFile(XFile xfile, {required String prefix}) async {
-    final docDir = await getApplicationDocumentsDirectory();
-    final mediaDir = Directory('${docDir.path}/profile_media');
-    if (!mediaDir.existsSync()) {
-      await mediaDir.create(recursive: true);
-    }
-    final nameLower = xfile.name.toLowerCase();
-    String ext = '.jpg';
-    if (nameLower.endsWith('.gif')) {
-      ext = '.gif';
-    } else if (nameLower.endsWith('.png')) {
-      ext = '.png';
-    } else if (nameLower.endsWith('.webp')) {
-      ext = '.webp';
-    }
-    final outPath = '${mediaDir.path}/${prefix}_${DateTime.now().millisecondsSinceEpoch}$ext';
-    final bytes = await xfile.readAsBytes();
-    final outFile = File(outPath);
-    await outFile.writeAsBytes(bytes, flush: true);
-    return outFile;
   }
 
   Future<({Color primary, Color secondary})> _extractDominantColors(Uint8List bytes) async {

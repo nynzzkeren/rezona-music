@@ -1,5 +1,6 @@
 package com.aetherani.aether_ani
 
+import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.res.Configuration
@@ -10,13 +11,18 @@ import android.util.Rational
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.FileOutputStream
 
 class MainActivity : FlutterActivity() {
     companion object {
         private const val CHANNEL_NAME = "com.aetherani/system_pip_island"
+        private const val REQ_PICK_GALLERY_MEDIA = 4419
     }
 
     private var channel: MethodChannel? = null
+    private var pendingGalleryResult: MethodChannel.Result? = null
+    private var pendingMediaPrefix: String = "media"
 
     private var hasActiveVideo: Boolean = false
     private var activeTitle: String = ""
@@ -57,6 +63,33 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
 
+                "pickGalleryMedia" -> {
+                    if (pendingGalleryResult != null) {
+                        result.success(null)
+                        return@setMethodCallHandler
+                    }
+                    pendingGalleryResult = result
+                    val argMap = call.arguments as? Map<*, *>
+                    pendingMediaPrefix = (argMap?.get("prefix") as? String) ?: "media"
+                    try {
+                        val pickIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                            type = "image/*"
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            putExtra(
+                                Intent.EXTRA_MIME_TYPES,
+                                arrayOf("image/gif", "image/jpeg", "image/png", "image/webp")
+                            )
+                        }
+                        startActivityForResult(
+                            Intent.createChooser(pickIntent, "Pilih Gambar atau GIF"),
+                            REQ_PICK_GALLERY_MEDIA
+                        )
+                    } catch (_: Throwable) {
+                        pendingGalleryResult = null
+                        result.success(null)
+                    }
+                }
+
                 "updatePlaybackState" -> {
                     val args = call.arguments as? Map<*, *>
                     if (args != null) {
@@ -75,6 +108,51 @@ class MainActivity : FlutterActivity() {
                 }
 
                 else -> result.notImplemented()
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PICK_GALLERY_MEDIA) {
+            val cb = pendingGalleryResult
+            pendingGalleryResult = null
+            if (cb == null) return
+
+            if (resultCode != Activity.RESULT_OK || data?.data == null) {
+                cb.success(null)
+                return
+            }
+
+            val uri = data.data!!
+            try {
+                val mime = (contentResolver.getType(uri) ?: "").lowercase()
+                val uriStr = uri.toString().lowercase()
+                val ext = when {
+                    mime.contains("gif") || uriStr.endsWith(".gif") -> ".gif"
+                    mime.contains("png") || uriStr.endsWith(".png") -> ".png"
+                    mime.contains("webp") || uriStr.endsWith(".webp") -> ".webp"
+                    else -> ".jpg"
+                }
+
+                val outDir = File(filesDir, "profile_media")
+                if (!outDir.exists()) outDir.mkdirs()
+                val outFile = File(outDir, "${pendingMediaPrefix}_${System.currentTimeMillis()}$ext")
+
+                contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(outFile).use { output ->
+                        input.copyTo(output)
+                    }
+                }
+
+                if (outFile.exists() && outFile.length() > 0L) {
+                    cb.success(outFile.absolutePath)
+                } else {
+                    cb.success(null)
+                }
+            } catch (_: Throwable) {
+                cb.success(null)
             }
         }
     }
