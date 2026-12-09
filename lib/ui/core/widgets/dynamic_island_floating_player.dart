@@ -4,8 +4,11 @@ import 'package:video_player/video_player.dart';
 import '../../../data/services/active_playback_manager.dart';
 import '../theme/liquid_glass_theme.dart';
 
-/// In-App Draggable 16:9 Floating Mini-Video Window when user returns to Home/Explore inside the APK.
-/// (Outside-APK Dynamic Island + Floating Video is handled natively by Android's `DynamicIslandOverlayService`!)
+/// In-App Draggable & Resizable 16:9 Floating Mini-Video Window when browsing inside the APK.
+/// Includes:
+/// - Rewind -10s (`replay_10`) & Skip +10s (`forward_10`) right on the video!
+/// - Enlarge / Resize button (cycles Small -> Medium -> Large) + bottom-right drag-to-resize corner!
+/// - Expand to Full Watch Screen (`open_in_full`) & Close (`close`).
 class DraggableFloatingVideoWindow extends StatefulWidget {
   const DraggableFloatingVideoWindow({
     super.key,
@@ -19,20 +22,31 @@ class DraggableFloatingVideoWindow extends StatefulWidget {
 }
 
 class _DraggableFloatingVideoWindowState extends State<DraggableFloatingVideoWindow> {
-  static const double _windowWidth = 232;
-  static const double _windowHeight = 132;
+  static const List<double> _presetWidths = [228.0, 292.0, 348.0];
+  int _sizePresetIdx = 0;
+  double _customWidth = 228.0;
 
   Offset? _position;
   bool _showOverlayControls = true;
 
+  void _cycleSizePreset(double screenWidth) {
+    setState(() {
+      _sizePresetIdx = (_sizePresetIdx + 1) % _presetWidths.length;
+      _customWidth = _presetWidths[_sizePresetIdx].clamp(200.0, screenWidth - 20.0);
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final screen = MediaQuery.sizeOf(context);
-    final safeTop = MediaQuery.paddingOf(context).top + 16;
-    final safeBottom = MediaQuery.paddingOf(context).bottom + 94;
+    final safeTop = MediaQuery.paddingOf(context).top + 14;
+    final safeBottom = MediaQuery.paddingOf(context).bottom + 92;
 
-    final maxX = (screen.width - _windowWidth - 10).clamp(10.0, screen.width);
-    final maxY = (screen.height - _windowHeight - safeBottom).clamp(safeTop, screen.height);
+    final winW = _customWidth.clamp(200.0, (screen.width - 20.0).clamp(200.0, 420.0));
+    final winH = winW * 9.0 / 16.0;
+
+    final maxX = (screen.width - winW - 10).clamp(10.0, screen.width);
+    final maxY = (screen.height - winH - safeBottom).clamp(safeTop, screen.height);
 
     final pos = _position ?? Offset(maxX, maxY);
     final clampedX = pos.dx.clamp(10.0, maxX);
@@ -69,14 +83,16 @@ class _DraggableFloatingVideoWindowState extends State<DraggableFloatingVideoWin
             onDoubleTap: pm.expandToFullWatch,
             child: Material(
               color: Colors.transparent,
-              child: Container(
-                width: _windowWidth,
-                height: _windowHeight,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                curve: Curves.easeOutCubic,
+                width: winW,
+                height: winH,
                 decoration: BoxDecoration(
                   color: Colors.black,
                   borderRadius: BorderRadius.circular(18),
                   border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.42),
+                    color: Colors.white.withValues(alpha: 0.45),
                     width: 1.25,
                   ),
                   boxShadow: [
@@ -120,14 +136,15 @@ class _DraggableFloatingVideoWindowState extends State<DraggableFloatingVideoWin
                               begin: Alignment.topCenter,
                               end: Alignment.bottomCenter,
                               colors: [
-                                Colors.black.withValues(alpha: 0.65),
-                                Colors.black.withValues(alpha: 0.15),
                                 Colors.black.withValues(alpha: 0.68),
+                                Colors.black.withValues(alpha: 0.18),
+                                Colors.black.withValues(alpha: 0.72),
                               ],
                             ),
                           ),
                           child: Stack(
                             children: [
+                              // Top Row: Ep Badge + Resize (Perbesar) + Full Watch + Close
                               Positioned(
                                 top: 6,
                                 left: 8,
@@ -137,7 +154,7 @@ class _DraggableFloatingVideoWindowState extends State<DraggableFloatingVideoWin
                                     Container(
                                       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                                       decoration: BoxDecoration(
-                                        color: Colors.black.withValues(alpha: 0.55),
+                                        color: Colors.black.withValues(alpha: 0.58),
                                         borderRadius: BorderRadius.circular(8),
                                       ),
                                       child: Text(
@@ -151,6 +168,11 @@ class _DraggableFloatingVideoWindowState extends State<DraggableFloatingVideoWin
                                     ),
                                     const Spacer(),
                                     _MiniIconBtn(
+                                      icon: Icons.zoom_out_map_rounded,
+                                      onTap: () => _cycleSizePreset(screen.width),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    _MiniIconBtn(
                                       icon: Icons.open_in_full_rounded,
                                       onTap: pm.expandToFullWatch,
                                     ),
@@ -162,21 +184,60 @@ class _DraggableFloatingVideoWindowState extends State<DraggableFloatingVideoWin
                                   ],
                                 ),
                               ),
+
+                              // Center Row: -10s | Play/Pause | +10s
                               Center(
-                                child: GestureDetector(
-                                  onTap: pm.togglePlayPause,
-                                  child: Container(
-                                    width: 38,
-                                    height: 38,
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      color: Colors.black.withValues(alpha: 0.58),
-                                      border: Border.all(color: Colors.white.withValues(alpha: 0.6)),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    _MiniSeekBtn(
+                                      icon: Icons.replay_10_rounded,
+                                      onTap: () => pm.seekRelative(-10),
                                     ),
+                                    const SizedBox(width: 14),
+                                    GestureDetector(
+                                      onTap: pm.togglePlayPause,
+                                      child: Container(
+                                        width: 38,
+                                        height: 38,
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: Colors.black.withValues(alpha: 0.62),
+                                          border: Border.all(color: Colors.white.withValues(alpha: 0.68)),
+                                        ),
+                                        child: Icon(
+                                          pm.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                                          color: Colors.white,
+                                          size: 22,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 14),
+                                    _MiniSeekBtn(
+                                      icon: Icons.forward_10_rounded,
+                                      onTap: () => pm.seekRelative(10),
+                                    ),
+                                  ],
+                                ),
+                              ),
+
+                              // Bottom-right free drag resize handle
+                              Positioned(
+                                right: 2,
+                                bottom: 4,
+                                child: GestureDetector(
+                                  onPanUpdate: (d) {
+                                    setState(() {
+                                      _customWidth = (_customWidth + d.delta.dx)
+                                          .clamp(200.0, (screen.width - 20.0).clamp(200.0, 420.0));
+                                    });
+                                  },
+                                  child: const Padding(
+                                    padding: EdgeInsets.all(4),
                                     child: Icon(
-                                      pm.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                                      color: Colors.white,
-                                      size: 22,
+                                      Icons.drag_handle_rounded,
+                                      size: 14,
+                                      color: Colors.white70,
                                     ),
                                   ),
                                 ),
@@ -223,9 +284,33 @@ class _MiniIconBtn extends StatelessWidget {
         height: 26,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
-          color: Colors.black.withValues(alpha: 0.58),
+          color: Colors.black.withValues(alpha: 0.62),
         ),
-        child: Icon(icon, color: Colors.white, size: 15),
+        child: Icon(icon, color: Colors.white, size: 14.5),
+      ),
+    );
+  }
+}
+
+class _MiniSeekBtn extends StatelessWidget {
+  const _MiniSeekBtn({required this.icon, required this.onTap});
+
+  final IconData icon;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 32,
+        height: 32,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: Colors.black.withValues(alpha: 0.55),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.35)),
+        ),
+        child: Icon(icon, color: Colors.white, size: 18),
       ),
     );
   }

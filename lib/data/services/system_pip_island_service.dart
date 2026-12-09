@@ -1,14 +1,28 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-/// Bridges Flutter playback state to Native Android Kotlin (`MainActivity` + `DynamicIslandOverlayService`)
-/// so when the user EXITS the APK while watching anime:
-/// 1. If "Display over other apps" is enabled -> spawns a real system-wide **Dynamic Island** at the top of
-///    the phone screen outside the APK; tapping that Dynamic Island pops open a **Draggable 16:9 Floating Video Window**
-///    on top of WhatsApp / Home Screen / any app!
-/// 2. If overlay permission is not yet enabled -> automatically falls back to Android Native Picture-in-Picture (PiP)!
+class NativeIslandEpisodeItem {
+  const NativeIslandEpisodeItem({
+    required this.episode,
+    required this.streamUrl,
+    required this.offlinePath,
+  });
+
+  final String episode;
+  final String streamUrl;
+  final String offlinePath;
+
+  Map<String, dynamic> toJson() => {
+        'episode': episode,
+        'streamUrl': streamUrl,
+        'offlinePath': offlinePath,
+      };
+}
+
+/// Bridges Flutter playback state to Native Android Kotlin (`MainActivity` + `DynamicIslandOverlayService`).
 class SystemPipIslandService extends ChangeNotifier {
   static const MethodChannel _channel = MethodChannel('com.aetherani/system_pip_island');
 
@@ -18,7 +32,8 @@ class SystemPipIslandService extends ChangeNotifier {
   bool get hasOverlayPermission => _hasOverlayPermission;
   bool get isInSystemPip => _isInSystemPip;
 
-  void Function(int positionMs, bool isPlaying, bool wasClosed)? onOverlayReturnedToApp;
+  void Function(String episodeNumber, int positionMs, bool isPlaying, bool wasClosed)?
+      onOverlayReturnedToApp;
 
   Future<void> init() async {
     if (kIsWeb || !Platform.isAndroid) return;
@@ -36,10 +51,11 @@ class SystemPipIslandService extends ChangeNotifier {
     } else if (call.method == 'onOverlayReturned') {
       final map = call.arguments as Map<dynamic, dynamic>?;
       if (map != null) {
+        final ep = (map['episode'] ?? '').toString();
         final posMs = (map['positionMs'] as num?)?.toInt() ?? 0;
         final playing = (map['isPlaying'] as bool?) ?? true;
         final closed = (map['closed'] as bool?) ?? false;
-        onOverlayReturnedToApp?.call(posMs, playing, closed);
+        onOverlayReturnedToApp?.call(ep, posMs, playing, closed);
       }
     } else if (call.method == 'onOverlayPermissionUpdated') {
       await refreshOverlayPermission();
@@ -70,22 +86,28 @@ class SystemPipIslandService extends ChangeNotifier {
   Future<void> updateActiveStreamForExit({
     required bool hasActiveVideo,
     String title = '',
+    String studio = '',
+    String coverUrl = '',
     String episode = '',
     String streamUrl = '',
     String offlineFilePath = '',
     int positionMs = 0,
     bool isPlaying = false,
+    List<NativeIslandEpisodeItem> playlist = const [],
   }) async {
     if (kIsWeb || !Platform.isAndroid) return;
     try {
       await _channel.invokeMethod<void>('updatePlaybackState', {
         'hasActiveVideo': hasActiveVideo,
         'title': title,
+        'studio': studio,
+        'coverUrl': coverUrl,
         'episode': episode,
         'streamUrl': streamUrl,
         'offlineFilePath': offlineFilePath,
         'positionMs': positionMs,
         'isPlaying': isPlaying,
+        'playlistJson': jsonEncode(playlist.map((e) => e.toJson()).toList()),
       });
     } catch (_) {}
   }

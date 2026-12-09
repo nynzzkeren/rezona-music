@@ -1,3 +1,5 @@
+import 'dart:ui';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -6,17 +8,20 @@ import 'data/repositories/auth_repository.dart';
 import 'data/repositories/key_vault_repository.dart';
 import 'data/services/active_playback_manager.dart';
 import 'data/services/animelovers_api_service.dart';
+import 'data/services/global_chat_service.dart';
 import 'data/services/offline_download_service.dart';
 import 'data/services/system_pip_island_service.dart';
 import 'data/services/watch_party_service.dart';
 import 'ui/core/theme/liquid_glass_theme.dart';
 import 'ui/core/widgets/dynamic_island_floating_player.dart';
 import 'ui/core/widgets/liquid_glass_widgets.dart';
-import 'ui/features/explore/views/explore_screen.dart';
+import 'ui/features/chat/views/global_chat_sheet.dart';
+import 'ui/features/history/views/history_screen.dart';
 import 'ui/features/home/views/home_screen.dart';
 import 'ui/features/library/views/library_screen.dart';
 import 'ui/features/player/views/anime_player_screen.dart';
 import 'ui/features/profile/views/profile_screen.dart';
+import 'ui/features/schedule/views/schedule_screen.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -36,6 +41,7 @@ void main() async {
   final downloadService = OfflineDownloadService();
   final watchPartyService = WatchPartyService();
   final pipIslandService = SystemPipIslandService();
+  final globalChatService = GlobalChatService();
 
   await Future.wait([
     animeRepo.initLocalState(),
@@ -43,6 +49,7 @@ void main() async {
     authRepo.init(),
     downloadService.init(),
     pipIslandService.init(),
+    globalChatService.init(),
   ]);
 
   final playbackManager = ActivePlaybackManager(
@@ -60,6 +67,7 @@ void main() async {
       downloadService: downloadService,
       watchPartyService: watchPartyService,
       pipIslandService: pipIslandService,
+      globalChatService: globalChatService,
       playbackManager: playbackManager,
     ),
   );
@@ -74,6 +82,7 @@ class AetherAniApp extends StatelessWidget {
     required this.downloadService,
     required this.watchPartyService,
     required this.pipIslandService,
+    required this.globalChatService,
     required this.playbackManager,
   });
 
@@ -83,6 +92,7 @@ class AetherAniApp extends StatelessWidget {
   final OfflineDownloadService downloadService;
   final WatchPartyService watchPartyService;
   final SystemPipIslandService pipIslandService;
+  final GlobalChatService globalChatService;
   final ActivePlaybackManager playbackManager;
 
   @override
@@ -98,6 +108,7 @@ class AetherAniApp extends StatelessWidget {
         downloadService: downloadService,
         watchPartyService: watchPartyService,
         pipIslandService: pipIslandService,
+        globalChatService: globalChatService,
         playbackManager: playbackManager,
       ),
     );
@@ -113,6 +124,7 @@ class AetherAniRootShell extends StatefulWidget {
     required this.downloadService,
     required this.watchPartyService,
     required this.pipIslandService,
+    required this.globalChatService,
     required this.playbackManager,
   });
 
@@ -122,6 +134,7 @@ class AetherAniRootShell extends StatefulWidget {
   final OfflineDownloadService downloadService;
   final WatchPartyService watchPartyService;
   final SystemPipIslandService pipIslandService;
+  final GlobalChatService globalChatService;
   final ActivePlaybackManager playbackManager;
 
   @override
@@ -131,13 +144,6 @@ class AetherAniRootShell extends StatefulWidget {
 class _AetherAniRootShellState extends State<AetherAniRootShell> with WidgetsBindingObserver {
   final GlobalKey<NavigatorState> _innerNavKey = GlobalKey<NavigatorState>();
   final ValueNotifier<int> _tabNotifier = ValueNotifier<int>(0);
-
-  static const _navItems = [
-    LiquidGlassNavItem(label: 'Home', icon: Icons.home_rounded),
-    LiquidGlassNavItem(label: 'Jelajah', icon: Icons.search_rounded),
-    LiquidGlassNavItem(label: 'Koleksi', icon: Icons.bookmarks_rounded),
-    LiquidGlassNavItem(label: 'Profil', icon: Icons.person_rounded),
-  ];
 
   @override
   void initState() {
@@ -162,9 +168,22 @@ class _AetherAniRootShellState extends State<AetherAniRootShell> with WidgetsBin
   }
 
   Widget _buildTabsScaffold() {
-    return ValueListenableBuilder<int>(
-      valueListenable: _tabNotifier,
-      builder: (context, tabIndex, _) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([_tabNotifier, widget.authRepo, widget.globalChatService]),
+      builder: (context, _) {
+        final tabIndex = _tabNotifier.value;
+        final navItems = [
+          const LiquidGlassNavItem(label: 'Home', icon: Icons.home_rounded),
+          const LiquidGlassNavItem(label: 'Jadwal', icon: Icons.calendar_month_rounded),
+          const LiquidGlassNavItem(label: 'History', icon: Icons.access_time_rounded),
+          const LiquidGlassNavItem(label: 'Koleksi', icon: Icons.video_library_rounded),
+          LiquidGlassNavItem(
+            label: 'Profil',
+            icon: Icons.person_rounded,
+            avatarFilePath: widget.authRepo.avatarPath,
+          ),
+        ];
+
         return Scaffold(
           extendBody: true,
           body: LiquidGlassAmbientBackdrop(
@@ -180,15 +199,28 @@ class _AetherAniRootShellState extends State<AetherAniRootShell> with WidgetsBin
                       playbackManager: widget.playbackManager,
                       downloadService: widget.downloadService,
                       watchPartyService: widget.watchPartyService,
-                      onOpenVaultTab: () => _tabNotifier.value = 3,
+                      globalChatService: widget.globalChatService,
+                      onOpenScheduleTab: () => _tabNotifier.value = 1,
+                      onOpenHistoryTab: () => _tabNotifier.value = 2,
+                      onOpenProfileTab: () => _tabNotifier.value = 4,
                     ),
-                    ExploreScreen(
+                    ScheduleScreen(
                       animeRepo: widget.animeRepo,
                       keyVault: widget.keyVault,
                       authRepo: widget.authRepo,
                       playbackManager: widget.playbackManager,
                       downloadService: widget.downloadService,
                       watchPartyService: widget.watchPartyService,
+                      globalChatService: widget.globalChatService,
+                    ),
+                    HistoryScreen(
+                      animeRepo: widget.animeRepo,
+                      keyVault: widget.keyVault,
+                      authRepo: widget.authRepo,
+                      playbackManager: widget.playbackManager,
+                      downloadService: widget.downloadService,
+                      watchPartyService: widget.watchPartyService,
+                      globalChatService: widget.globalChatService,
                     ),
                     LibraryScreen(
                       animeRepo: widget.animeRepo,
@@ -197,15 +229,38 @@ class _AetherAniRootShellState extends State<AetherAniRootShell> with WidgetsBin
                       playbackManager: widget.playbackManager,
                       downloadService: widget.downloadService,
                       watchPartyService: widget.watchPartyService,
+                      globalChatService: widget.globalChatService,
                     ),
                     ProfileScreen(
                       authRepo: widget.authRepo,
                       keyVault: widget.keyVault,
                       animeRepo: widget.animeRepo,
                       pipIslandService: widget.pipIslandService,
+                      globalChatService: widget.globalChatService,
                     ),
                   ],
                 ),
+
+                // Floating Liquid Glass Global Chat Button positioned right ABOVE the Profile Tab!
+                Positioned(
+                  right: 18,
+                  bottom: 94,
+                  child: SafeArea(
+                    top: false,
+                    child: _FloatingGlobalChatButton(
+                      unreadCount: widget.globalChatService.unreadCount,
+                      onTap: () => showGlobalChatBottomSheet(
+                        context: context,
+                        globalChatService: widget.globalChatService,
+                        authRepo: widget.authRepo,
+                        animeRepo: widget.animeRepo,
+                        keyVault: widget.keyVault,
+                      ),
+                    ),
+                  ),
+                ),
+
+                // 5-Tab Sliding Liquid Glass Bottom Navbar
                 Positioned(
                   left: 0,
                   right: 0,
@@ -213,7 +268,7 @@ class _AetherAniRootShellState extends State<AetherAniRootShell> with WidgetsBin
                   child: SafeArea(
                     top: false,
                     child: SlidingGlassLensBottomNav(
-                      items: _navItems,
+                      items: navItems,
                       currentIndex: tabIndex,
                       onSelect: (idx) => _tabNotifier.value = idx,
                     ),
@@ -233,28 +288,23 @@ class _AetherAniRootShellState extends State<AetherAniRootShell> with WidgetsBin
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        // 1. If Full Watch Screen is open -> minimize to in-app floating video window!
         if (widget.playbackManager.isFullWatchOpen) {
           widget.playbackManager.minimizeToFloatingWindow();
           return;
         }
-        // 2. If a pushed screen (like AnimeDetailScreen) is open -> pop it
         final innerNav = _innerNavKey.currentState;
         if (innerNav != null && innerNav.canPop()) {
           innerNav.pop();
           return;
         }
-        // 3. If not on Home tab -> switch to Home tab
         if (_tabNotifier.value != 0) {
           _tabNotifier.value = 0;
           return;
         }
-        // 4. Otherwise exit app cleanly
         SystemNavigator.pop();
       },
       child: Stack(
         children: [
-          // Nested Navigator holds Tabs + Detail Screens
           Navigator(
             key: _innerNavKey,
             onGenerateRoute: (_) => MaterialPageRoute<void>(
@@ -262,12 +312,10 @@ class _AetherAniRootShellState extends State<AetherAniRootShell> with WidgetsBin
             ),
           ),
 
-          // In-app corner Draggable 16:9 Mini-Video Window (when browsing Home inside APK)
-          // Note: Top Dynamic Island is intentionally NOT rendered inside the APK —
-          // it appears OUTSIDE the APK via Native Android DynamicIslandOverlayService when exiting!
+          // In-app Draggable & Resizable ±10s Floating Video Window
           DraggableFloatingVideoWindow(playbackManager: widget.playbackManager),
 
-          // Full YouTube-Style Watch Screen Overlay (also handles clean System PiP rendering)
+          // Full Watch Screen Overlay (+ Live Episode Comments)
           AnimePlayerOverlay(
             playbackManager: widget.playbackManager,
             animeRepo: widget.animeRepo,
@@ -275,8 +323,93 @@ class _AetherAniRootShellState extends State<AetherAniRootShell> with WidgetsBin
             downloadService: widget.downloadService,
             watchPartyService: widget.watchPartyService,
             pipIslandService: widget.pipIslandService,
+            globalChatService: widget.globalChatService,
             authRepo: widget.authRepo,
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Sleek Frosted Liquid Glass Global Chat Button hovering right ABOVE the Profile Tab!
+class _FloatingGlobalChatButton extends StatelessWidget {
+  const _FloatingGlobalChatButton({
+    required this.unreadCount,
+    required this.onTap,
+  });
+
+  final int unreadCount;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          ClipOval(
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+              child: Container(
+                width: 54,
+                height: 54,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      Colors.white.withValues(alpha: 0.32),
+                      const Color(0xFF38BDF8).withValues(alpha: 0.24),
+                    ],
+                  ),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.65),
+                    width: 1.35,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.5),
+                      blurRadius: 18,
+                      offset: const Offset(0, 6),
+                    ),
+                    BoxShadow(
+                      color: LiquidGlassColors.cyanPrism.withValues(alpha: 0.25),
+                      blurRadius: 14,
+                    ),
+                  ],
+                ),
+                child: const Icon(
+                  Icons.forum_rounded,
+                  color: LiquidGlassColors.pureWhite,
+                  size: 24,
+                ),
+              ),
+            ),
+          ),
+          if (unreadCount > 0)
+            Positioned(
+              top: -2,
+              right: -2,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEF4444),
+                  borderRadius: BorderRadius.circular(99),
+                  border: Border.all(color: Colors.black, width: 1.5),
+                ),
+                child: Text(
+                  unreadCount > 99 ? '99+' : '$unreadCount',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );

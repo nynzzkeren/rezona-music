@@ -143,11 +143,34 @@ class ActivePlaybackManager extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _handleOverlayReturnedToApp(int positionMs, bool shouldPlay, bool wasClosed) {
+  void _handleOverlayReturnedToApp(
+    String returnedEpisode,
+    int positionMs,
+    bool shouldPlay,
+    bool wasClosed,
+  ) {
     if (wasClosed) {
       stopAndClose();
       return;
     }
+    // If user tapped Next Episode inside Outside-APK Dynamic Island, switch to that episode!
+    if (returnedEpisode.isNotEmpty &&
+        _currentEpisode != null &&
+        returnedEpisode != _currentEpisode!.episode) {
+      final match = _episodes.cast<AnimeEpisode?>().firstWhere(
+            (e) => e != null && e.episode == returnedEpisode,
+            orElse: () => null,
+          );
+      if (match != null) {
+        _loadAndPlayEpisode(
+          match,
+          overrideResumeAt: Duration(milliseconds: positionMs),
+          autoPlay: shouldPlay,
+        );
+        return;
+      }
+    }
+
     final ctrl = _controller;
     if (ctrl == null || !ctrl.value.isInitialized) return;
     if (positionMs > 0 && positionMs < ctrl.value.duration.inMilliseconds) {
@@ -171,14 +194,49 @@ class ActivePlaybackManager extends ChangeNotifier {
       return;
     }
 
+    final s = _series;
+    final nativePlaylist = <NativeIslandEpisodeItem>[];
+    if (s != null) {
+      for (final item in _episodes) {
+        final offRec = downloadService.getRecord(s.id, item.episode);
+        final offPath = (offRec != null && File(offRec.filePath).existsSync()) ? offRec.filePath : '';
+        String bestUrl = '';
+        if (item.streams.isNotEmpty) {
+          final prefQ = item.streams.firstWhere(
+            (q) => q.resolution.contains('720') || q.resolution.contains('480'),
+            orElse: () => item.streams.first,
+          );
+          if (prefQ.sources.isNotEmpty) {
+            final prefSrc = prefQ.sources.firstWhere(
+              (src) => src.url.contains('animekita') || src.url.endsWith('.mp4'),
+              orElse: () => prefQ.sources.first,
+            );
+            bestUrl = prefSrc.url;
+          }
+        }
+        if (bestUrl.isNotEmpty || offPath.isNotEmpty) {
+          nativePlaylist.add(
+            NativeIslandEpisodeItem(
+              episode: item.episode,
+              streamUrl: bestUrl,
+              offlinePath: offPath,
+            ),
+          );
+        }
+      }
+    }
+
     pipIslandService.updateActiveStreamForExit(
       hasActiveVideo: true,
       title: _series?.title ?? 'AetherAni',
+      studio: _series?.studio ?? 'Sub Indo',
+      coverUrl: _series?.cover ?? '',
       episode: _currentEpisode?.episode ?? '1',
       streamUrl: _isPlayingOffline ? '' : (_selectedSource?.url ?? ''),
       offlineFilePath: _isPlayingOffline ? _activeOfflineFilePath : '',
       positionMs: _controller?.value.position.inMilliseconds ?? 0,
       isPlaying: isPlaying,
+      playlist: nativePlaylist,
     );
   }
 

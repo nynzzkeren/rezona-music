@@ -1,6 +1,10 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class AetherUser {
@@ -44,17 +48,57 @@ class AetherUser {
       };
 }
 
-/// Manages user authentication (Email + Password & Google Sign-In) with persistent local session.
+/// Manages user authentication (Email + Google) AND Gallery Avatar + Animated GIF Banner
+/// with automatic dominant color extraction so the GIF banner blends seamlessly into the UI!
 class AuthRepository extends ChangeNotifier {
   static const String _kCurrentUserKey = 'aether_current_user_v1';
   static const String _kRegisteredEmailsKey = 'aether_registered_accounts_v1';
+  static const String _kGuestNameKey = 'aether_guest_display_name_v1';
+  static const String _kAvatarPathKey = 'aether_profile_avatar_path_v1';
+  static const String _kBannerPathKey = 'aether_profile_banner_path_v1';
+  static const String _kBannerColor1Key = 'aether_profile_banner_c1_v1';
+  static const String _kBannerColor2Key = 'aether_profile_banner_c2_v1';
+
+  final ImagePicker _picker = ImagePicker();
 
   AetherUser? _user;
+  String _guestName = 'Nakama';
+  String? _avatarPath;
+  String? _bannerPath;
+  Color _bannerPrimaryColor = const Color(0xFF1D4ED8);
+  Color _bannerSecondaryColor = const Color(0xFF4C1D95);
   bool _initialized = false;
 
   AetherUser? get user => _user;
   bool get isSignedIn => _user != null;
   bool get isInitialized => _initialized;
+
+  String get effectiveDisplayName => _user?.displayName ?? _guestName;
+  String get effectiveInitials {
+    if (_user != null) return _user!.initials;
+    return _guestName.isNotEmpty ? _guestName[0].toUpperCase() : 'N';
+  }
+
+  String? get avatarPath =>
+      (_avatarPath != null && File(_avatarPath!).existsSync()) ? _avatarPath : null;
+  String? get bannerPath =>
+      (_bannerPath != null && File(_bannerPath!).existsSync()) ? _bannerPath : null;
+
+  bool get hasCustomBanner => bannerPath != null;
+  bool get isBannerGif => (bannerPath ?? '').toLowerCase().endsWith('.gif');
+  Color get bannerPrimaryColor => _bannerPrimaryColor;
+  Color get bannerSecondaryColor => _bannerSecondaryColor;
+
+  /// Calculates user Level & EXP from watched episodes + unlocked episodes.
+  ({int level, int currentExp, int maxExp}) computeLevelStats({
+    required int watchedCount,
+    required int unlockedCount,
+  }) {
+    final totalExp = (watchedCount * 145) + (unlockedCount * 90) + 120;
+    final level = (totalExp ~/ 500) + 1;
+    final currentExp = totalExp % 500;
+    return (level: level, currentExp: currentExp, maxExp: 500);
+  }
 
   Future<void> init() async {
     if (_initialized) return;
@@ -65,8 +109,163 @@ class AuthRepository extends ChangeNotifier {
         _user = AetherUser.fromJson(jsonDecode(raw) as Map<String, dynamic>);
       } catch (_) {}
     }
+    _guestName = prefs.getString(_kGuestNameKey) ?? 'Nakama';
+
+    final savedAvatar = prefs.getString(_kAvatarPathKey);
+    if (savedAvatar != null && File(savedAvatar).existsSync()) {
+      _avatarPath = savedAvatar;
+    }
+
+    final savedBanner = prefs.getString(_kBannerPathKey);
+    if (savedBanner != null && File(savedBanner).existsSync()) {
+      _bannerPath = savedBanner;
+    }
+
+    final c1 = prefs.getInt(_kBannerColor1Key);
+    final c2 = prefs.getInt(_kBannerColor2Key);
+    if (c1 != null) _bannerPrimaryColor = Color(c1);
+    if (c2 != null) _bannerSecondaryColor = Color(c2);
+
     _initialized = true;
     notifyListeners();
+  }
+
+  /// Picks a custom Profile Avatar from Gallery (supports JPG, PNG, WebP, and animated GIF!).
+  Future<bool> pickAvatarFromGallery() async {
+    try {
+      // Do NOT set imageQuality/maxWidth so animated GIFs keep all frames intact!
+      final picked = await _picker.pickImage(source: ImageSource.gallery);
+      if (picked == null) return false;
+
+      final savedFile = await _copyMediaFile(picked, prefix: 'avatar');
+      _avatarPath = savedFile.path;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kAvatarPathKey, savedFile.path);
+      notifyListeners();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Picks a custom Profile Banner from Gallery (supports animated GIF + extracts dominant UI colors!).
+  Future<bool> pickBannerFromGallery() async {
+    try {
+      // Important: omit maxWidth/imageQuality so animated .gif bytes stay 100% animated!
+      final picked = await _picker.pickImage(source: ImageSource.gallery);
+      if (picked == null) return false;
+
+      final savedFile = await _copyMediaFile(picked, prefix: 'banner');
+      final bytes = await savedFile.readAsBytes();
+      final palette = await _extractDominantColors(bytes);
+
+      _bannerPath = savedFile.path;
+      _bannerPrimaryColor = palette.primary;
+      _bannerSecondaryColor = palette.secondary;
+
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kBannerPathKey, savedFile.path);
+      // ignore: deprecated_member_use
+      await prefs.setInt(_kBannerColor1Key, _bannerPrimaryColor.value);
+      // ignore: deprecated_member_use
+      await prefs.setInt(_kBannerColor2Key, _bannerSecondaryColor.value);
+      notifyListeners();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> clearBanner() async {
+    _bannerPath = null;
+    _bannerPrimaryColor = const Color(0xFF1D4ED8);
+    _bannerSecondaryColor = const Color(0xFF4C1D95);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_kBannerPathKey);
+    notifyListeners();
+  }
+
+  Future<File> _copyMediaFile(XFile xfile, {required String prefix}) async {
+    final docDir = await getApplicationDocumentsDirectory();
+    final mediaDir = Directory('${docDir.path}/profile_media');
+    if (!mediaDir.existsSync()) {
+      await mediaDir.create(recursive: true);
+    }
+    final nameLower = xfile.name.toLowerCase();
+    String ext = '.jpg';
+    if (nameLower.endsWith('.gif')) {
+      ext = '.gif';
+    } else if (nameLower.endsWith('.png')) {
+      ext = '.png';
+    } else if (nameLower.endsWith('.webp')) {
+      ext = '.webp';
+    }
+    final outPath = '${mediaDir.path}/${prefix}_${DateTime.now().millisecondsSinceEpoch}$ext';
+    final bytes = await xfile.readAsBytes();
+    final outFile = File(outPath);
+    await outFile.writeAsBytes(bytes, flush: true);
+    return outFile;
+  }
+
+  Future<({Color primary, Color secondary})> _extractDominantColors(Uint8List bytes) async {
+    try {
+      final codec = await ui.instantiateImageCodec(bytes, targetWidth: 24, targetHeight: 24);
+      final frame = await codec.getNextFrame();
+      final rgba = await frame.image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (rgba == null) {
+        return (primary: const Color(0xFF1D4ED8), secondary: const Color(0xFF4C1D95));
+      }
+
+      int rTop = 0, gTop = 0, bTop = 0, countTop = 0;
+      int rBot = 0, gBot = 0, bBot = 0, countBot = 0;
+      final totalPixels = rgba.lengthInBytes ~/ 4;
+      final half = totalPixels ~/ 2;
+
+      for (int i = 0; i < totalPixels; i++) {
+        final offset = i * 4;
+        final r = rgba.getUint8(offset);
+        final g = rgba.getUint8(offset + 1);
+        final b = rgba.getUint8(offset + 2);
+        final a = rgba.getUint8(offset + 3);
+        if (a < 40) continue;
+
+        final lum = (r + g + b) ~/ 3;
+        final weight = (lum > 18 && lum < 242) ? 2 : 1;
+        if (i < half) {
+          rTop += r * weight;
+          gTop += g * weight;
+          bTop += b * weight;
+          countTop += weight;
+        } else {
+          rBot += r * weight;
+          gBot += g * weight;
+          bBot += b * weight;
+          countBot += weight;
+        }
+      }
+
+      Color boostColor(int rSum, int gSum, int bSum, int cnt, Color fallback) {
+        if (cnt <= 0) return fallback;
+        final raw = Color.fromARGB(
+          255,
+          (rSum ~/ cnt).clamp(0, 255),
+          (gSum ~/ cnt).clamp(0, 255),
+          (bSum ~/ cnt).clamp(0, 255),
+        );
+        final hsl = HSLColor.fromColor(raw);
+        return hsl
+            .withSaturation((hsl.saturation * 1.35).clamp(0.32, 0.88))
+            .withLightness(hsl.lightness.clamp(0.24, 0.54))
+            .toColor();
+      }
+
+      return (
+        primary: boostColor(rBot, gBot, bBot, countBot, const Color(0xFF1D4ED8)),
+        secondary: boostColor(rTop, gTop, bTop, countTop, const Color(0xFF4C1D95)),
+      );
+    } catch (_) {
+      return (primary: const Color(0xFF1D4ED8), secondary: const Color(0xFF4C1D95));
+    }
   }
 
   /// Sign in or register using Email & Password.
@@ -133,7 +332,6 @@ class AuthRepository extends ChangeNotifier {
     }
   }
 
-  /// Sign in with Google account (picks/confirms Google email & profile name).
   Future<void> signInWithGoogle({
     required String googleEmail,
     required String googleName,
@@ -152,13 +350,21 @@ class AuthRepository extends ChangeNotifier {
   }
 
   Future<void> updateDisplayName(String nextName) async {
+    final trimmed = nextName.trim();
+    if (trimmed.isEmpty) return;
     final cur = _user;
-    if (cur == null || nextName.trim().isEmpty) return;
+    if (cur == null) {
+      _guestName = trimmed;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kGuestNameKey, trimmed);
+      notifyListeners();
+      return;
+    }
     await _setActiveUser(
       AetherUser(
         uid: cur.uid,
         email: cur.email,
-        displayName: nextName.trim(),
+        displayName: trimmed,
         provider: cur.provider,
         joinedAtMs: cur.joinedAtMs,
       ),

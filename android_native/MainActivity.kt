@@ -20,11 +20,14 @@ class MainActivity : FlutterActivity() {
 
     private var hasActiveVideo: Boolean = false
     private var activeTitle: String = ""
+    private var activeStudio: String = ""
+    private var activeCoverUrl: String = ""
     private var activeEpisode: String = ""
     private var activeStreamUrl: String = ""
     private var activeOfflinePath: String = ""
     private var activePositionMs: Int = 0
     private var activeIsPlaying: Boolean = false
+    private var activePlaylistJson: String = "[]"
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -59,11 +62,14 @@ class MainActivity : FlutterActivity() {
                     if (args != null) {
                         hasActiveVideo = (args["hasActiveVideo"] as? Boolean) ?: false
                         activeTitle = (args["title"] as? String) ?: ""
+                        activeStudio = (args["studio"] as? String) ?: ""
+                        activeCoverUrl = (args["coverUrl"] as? String) ?: ""
                         activeEpisode = (args["episode"] as? String) ?: ""
                         activeStreamUrl = (args["streamUrl"] as? String) ?: ""
                         activeOfflinePath = (args["offlineFilePath"] as? String) ?: ""
                         activePositionMs = (args["positionMs"] as? Number)?.toInt() ?: 0
                         activeIsPlaying = (args["isPlaying"] as? Boolean) ?: false
+                        activePlaylistJson = (args["playlistJson"] as? String) ?: "[]"
                     }
                     result.success(true)
                 }
@@ -77,9 +83,9 @@ class MainActivity : FlutterActivity() {
         super.onResume()
         channel?.invokeMethod("onOverlayPermissionUpdated", null)
 
-        // If returning from Outside-APK Dynamic Island / Floating Video Overlay, sync position & stop outside overlay
         if (DynamicIslandOverlayService.isRunning || DynamicIslandOverlayService.hasPendingReturn) {
             val latestPos = DynamicIslandOverlayService.consumeLatestPositionMs()
+            val latestEp = DynamicIslandOverlayService.lastEpisodeNumber
             val latestPlay = DynamicIslandOverlayService.lastIsPlaying
             val wasClosed = DynamicIslandOverlayService.wasClosedByUser
             DynamicIslandOverlayService.hasPendingReturn = false
@@ -90,6 +96,7 @@ class MainActivity : FlutterActivity() {
             channel?.invokeMethod(
                 "onOverlayReturned",
                 mapOf(
+                    "episode" to latestEp,
                     "positionMs" to latestPos,
                     "isPlaying" to latestPlay,
                     "closed" to wasClosed
@@ -111,11 +118,14 @@ class MainActivity : FlutterActivity() {
         if (canOverlay && (activeStreamUrl.isNotEmpty() || activeOfflinePath.isNotEmpty())) {
             val svcIntent = Intent(this, DynamicIslandOverlayService::class.java).apply {
                 putExtra("title", activeTitle)
+                putExtra("studio", activeStudio)
+                putExtra("coverUrl", activeCoverUrl)
                 putExtra("episode", activeEpisode)
                 putExtra("streamUrl", activeStreamUrl)
                 putExtra("offlinePath", activeOfflinePath)
                 putExtra("positionMs", activePositionMs)
                 putExtra("isPlaying", activeIsPlaying)
+                putExtra("playlistJson", activePlaylistJson)
             }
             startService(svcIntent)
         } else if (activeIsPlaying && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

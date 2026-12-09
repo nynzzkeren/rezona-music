@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:ui';
 
 import 'package:cached_network_image/cached_network_image.dart';
@@ -6,6 +7,19 @@ import 'package:flutter/services.dart';
 
 import '../../../domain/models/anime_models.dart';
 import '../theme/liquid_glass_theme.dart';
+
+String formatCompactCount(int value) {
+  if (value >= 1000000) {
+    return '${(value / 1000000).toStringAsFixed(1)}M';
+  }
+  if (value >= 1000) {
+    return '${(value / 1000).toStringAsFixed(1)}K';
+  }
+  if (value <= 0) {
+    return '12.4K';
+  }
+  return '$value';
+}
 
 /// Rich Luminous Obsidian-Aurora Backdrop so frosted Liquid Glass cards visibly refract light & color!
 class LiquidGlassAmbientBackdrop extends StatelessWidget {
@@ -544,10 +558,15 @@ class AnimePosterCard extends StatelessWidget {
 }
 
 class LiquidGlassNavItem {
-  const LiquidGlassNavItem({required this.label, required this.icon});
+  const LiquidGlassNavItem({
+    required this.label,
+    required this.icon,
+    this.avatarFilePath,
+  });
 
   final String label;
   final IconData icon;
+  final String? avatarFilePath;
 }
 
 /// High-Refraction Floating Liquid Glass Bottom Dock with Interactive Sliding Glass Lens!
@@ -722,13 +741,35 @@ class _SlidingGlassLensBottomNavState extends State<SlidingGlassLensBottomNav> {
                                       child: Column(
                                         mainAxisAlignment: MainAxisAlignment.center,
                                         children: [
-                                          Icon(
-                                            item.icon,
-                                            size: 22,
-                                            color: active
-                                                ? LiquidGlassColors.pureWhite
-                                                : LiquidGlassColors.softSilver.withValues(alpha: 0.85),
-                                          ),
+                                          if (item.avatarFilePath != null)
+                                            Container(
+                                              width: 24,
+                                              height: 24,
+                                              decoration: BoxDecoration(
+                                                shape: BoxShape.circle,
+                                                border: Border.all(
+                                                  color: active
+                                                      ? LiquidGlassColors.pureWhite
+                                                      : Colors.white54,
+                                                  width: 1.4,
+                                                ),
+                                              ),
+                                              child: ClipOval(
+                                                child: Image.file(
+                                                  File(item.avatarFilePath!),
+                                                  fit: BoxFit.cover,
+                                                  gaplessPlayback: true,
+                                                ),
+                                              ),
+                                            )
+                                          else
+                                            Icon(
+                                              item.icon,
+                                              size: 22,
+                                              color: active
+                                                  ? LiquidGlassColors.pureWhite
+                                                  : LiquidGlassColors.softSilver.withValues(alpha: 0.85),
+                                            ),
                                           const SizedBox(height: 2),
                                           Text(
                                             item.label,

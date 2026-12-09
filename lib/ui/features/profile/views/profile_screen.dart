@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
@@ -5,12 +6,18 @@ import 'package:flutter/material.dart';
 import '../../../../data/repositories/anime_repository.dart';
 import '../../../../data/repositories/auth_repository.dart';
 import '../../../../data/repositories/key_vault_repository.dart';
+import '../../../../data/services/global_chat_service.dart';
 import '../../../../data/services/rewarded_ad_service.dart';
 import '../../../../data/services/system_pip_island_service.dart';
 import '../../../core/theme/liquid_glass_theme.dart';
 import '../../../core/widgets/liquid_glass_widgets.dart';
+import '../../chat/views/global_chat_sheet.dart';
 
-/// Unified Profile, Account (Email + Google Login), and Frosted Metal Key Pass Screen.
+/// Upgraded Liquid Glass Profile Screen:
+/// - Custom Gallery Profile Photo (supports JPG/PNG/GIF)
+/// - Custom Animated GIF / Image Banner that SEAMLESSLY MELTS & BLEEDS its living colors into the Profile UI!
+/// - Global Chat button at the top of Profile
+/// - Email/Password & Google Sign-In + Frosted Key Pass
 class ProfileScreen extends StatelessWidget {
   const ProfileScreen({
     super.key,
@@ -18,12 +25,14 @@ class ProfileScreen extends StatelessWidget {
     required this.keyVault,
     required this.animeRepo,
     required this.pipIslandService,
+    required this.globalChatService,
   });
 
   final AuthRepository authRepo;
   final KeyVaultRepository keyVault;
   final AnimeRepository animeRepo;
   final SystemPipIslandService pipIslandService;
+  final GlobalChatService globalChatService;
 
   Future<void> _watchAdAndClaim(
     BuildContext context, {
@@ -57,135 +66,606 @@ class ProfileScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SafeArea(
-      bottom: false,
-      child: ListenableBuilder(
-        listenable: Listenable.merge([authRepo, keyVault, animeRepo, pipIslandService]),
-        builder: (context, _) {
-          final user = authRepo.user;
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        authRepo,
+        keyVault,
+        animeRepo,
+        pipIslandService,
+        globalChatService,
+      ]),
+      builder: (context, _) {
+        final user = authRepo.user;
+        final bannerPath = authRepo.bannerPath;
+        final avatarPath = authRepo.avatarPath;
+        final c1 = authRepo.bannerPrimaryColor;
+        final c2 = authRepo.bannerSecondaryColor;
 
-          return ListView(
-            padding: const EdgeInsets.fromLTRB(18, 16, 18, 118),
-            children: [
-              // 1. Account Header Card (Signed-in Profile OR Sign-In CTA)
-              if (user != null)
-                _SignedInProfileCard(
-                  user: user,
-                  watchedCount: animeRepo.history.length,
-                  bookmarkCount: animeRepo.bookmarks.length,
-                  unlockedCount: keyVault.unlockedCount,
-                  onEditName: () => _showEditNameDialog(context, user.displayName),
-                  onSignOut: () => authRepo.signOut(),
-                )
-              else
-                _GuestAuthCard(
-                  onOpenEmailAuth: () => showAuthBottomSheet(context: context, authRepo: authRepo),
-                  onGoogleSignIn: () => _showGooglePickerSheet(context),
-                ),
+        final levelStats = authRepo.computeLevelStats(
+          watchedCount: animeRepo.history.length,
+          unlockedCount: keyVault.unlockedCount,
+        );
 
-              const SizedBox(height: 20),
-
-              // 2. Bespoke Frosted Metal Key Pass (Apple Wallet / Platinum Obsidian Aesthetic)
-              _PlatinumKeyPassCard(
-                keys: keyVault.keys,
-                bonusEpisodes: keyVault.totalBonusEpisodes,
-                activeSeriesCount: keyVault.activeBonusSeriesCount,
-                unlockedCount: keyVault.unlockedCount,
-              ),
-
-              const SizedBox(height: 18),
-
-              // 3. Key Refill Actions (1 Iklan = 5 Key, 2 Iklan = 7 Key)
-              const Padding(
-                padding: EdgeInsets.only(left: 4, bottom: 10),
-                child: Text(
-                  'ISI ULANG KEY',
-                  style: TextStyle(
-                    color: LiquidGlassColors.smokySilver,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 1.4,
-                  ),
-                ),
-              ),
-              Row(
-                children: [
-                  Expanded(
-                    child: _KeyRefillTile(
-                      adLabel: '1 IKLAN',
-                      keyAmount: '+5',
-                      sublabel: 'Hingga 20 Ep',
-                      accent: LiquidGlassColors.pearlWhite,
-                      onTap: () => _watchAdAndClaim(
-                        context,
-                        adCount: 1,
-                        rewardKeys: KeyVaultRepository.rewardOneAdKeys,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: _KeyRefillTile(
-                      adLabel: '2 IKLAN · COMBO',
-                      keyAmount: '+7',
-                      sublabel: 'Hingga 28 Ep',
-                      accent: LiquidGlassColors.amberKey,
-                      onTap: () => _watchAdAndClaim(
-                        context,
-                        adCount: 2,
-                        rewardKeys: KeyVaultRepository.rewardTwoAdsKeys,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-
-              const SizedBox(height: 22),
-
-              // 4. Clean Account & App Info List
-              LiquidGlassCard(
-                borderRadius: 22,
-                padding: const EdgeInsets.symmetric(vertical: 6),
-                child: Column(
-                  children: [
-                    _ProfileMenuRow(
-                      icon: Icons.verified_user_outlined,
-                      title: 'Metode Login',
-                      trailing: user == null
-                          ? 'Tamu (Lokal)'
-                          : (user.provider == 'google' ? 'Google Account' : 'Email & Password'),
-                      onTap: user == null
-                          ? () => showAuthBottomSheet(context: context, authRepo: authRepo)
-                          : null,
-                    ),
-                    Divider(height: 1, color: Colors.white.withValues(alpha: 0.08), indent: 52),
-                    const _ProfileMenuRow(
-                      icon: Icons.auto_awesome_outlined,
-                      title: 'Aturan Bonus Episode',
-                      trailing: '1 Key → +3 Ep (1 Anime)',
-                    ),
-                    Divider(height: 1, color: Colors.white.withValues(alpha: 0.08), indent: 52),
-                    _ProfileMenuRow(
-                      icon: Icons.picture_in_picture_alt_rounded,
-                      title: 'Dynamic Island Luar APK',
-                      trailing: pipIslandService.hasOverlayPermission
-                          ? 'Aktif'
-                          : 'Tap Aktifkan Izin',
-                      onTap: () => pipIslandService.requestOverlayPermission(),
-                    ),
-                    Divider(height: 1, color: Colors.white.withValues(alpha: 0.08), indent: 52),
-                    const _ProfileMenuRow(
-                      icon: Icons.high_quality_outlined,
-                      title: 'Default Resolusi Video',
-                      trailing: '720p / 480p Fast',
-                    ),
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            // =================================================================
+            // 1. AMBIENT GIF / COLOR BLEED LAYER (Fuses Banner into Entire UI!)
+            // =================================================================
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    c2.withValues(alpha: 0.55),
+                    c1.withValues(alpha: 0.36),
+                    c1.withValues(alpha: 0.12),
+                    LiquidGlassColors.obsidianBlack,
                   ],
+                  stops: const [0.0, 0.32, 0.65, 1.0],
                 ),
               ),
-            ],
-          );
-        },
-      ),
+            ),
+
+            // Softly blurred living ambient echo of the animated GIF behind the glass cards!
+            if (bannerPath != null)
+              Positioned(
+                top: 0,
+                left: -30,
+                right: -30,
+                height: 520,
+                child: IgnorePointer(
+                  child: Opacity(
+                    opacity: 0.34,
+                    child: ImageFiltered(
+                      imageFilter: ImageFilter.blur(sigmaX: 46, sigmaY: 46),
+                      child: Image.file(
+                        File(bannerPath),
+                        fit: BoxFit.cover,
+                        gaplessPlayback: true,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+
+            // =================================================================
+            // 2. SCROLLABLE PROFILE CONTENT WITH SEAMLESS MELTING GIF HEADER
+            // =================================================================
+            ListView(
+              padding: const EdgeInsets.only(bottom: 126),
+              children: [
+                // Top Banner Stage (250px) + Overlapping Avatar + Top Global Chat & Edit Banner Pills
+                SizedBox(
+                  height: 292,
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      // Crisp Animated GIF / Image Banner melting seamlessly at the bottom via ShaderMask!
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        height: 238,
+                        child: ShaderMask(
+                          shaderCallback: (rect) {
+                            return const LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                Colors.white,
+                                Colors.white,
+                                Color(0x88FFFFFF),
+                                Colors.transparent,
+                              ],
+                              stops: [0.0, 0.48, 0.78, 1.0],
+                            ).createShader(rect);
+                          },
+                          blendMode: BlendMode.dstIn,
+                          child: bannerPath != null
+                              ? Image.file(
+                                  File(bannerPath),
+                                  fit: BoxFit.cover,
+                                  gaplessPlayback: true,
+                                )
+                              : Container(
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topLeft,
+                                      end: Alignment.bottomRight,
+                                      colors: [
+                                        c2,
+                                        c1,
+                                        const Color(0xFF0A1224),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                        ),
+                      ),
+
+                      // Top Action Bar OVER Banner: Global Chat Button (di atasnya Profile!) + Ganti Banner GIF
+                      SafeArea(
+                        bottom: false,
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                          child: Row(
+                            children: [
+                              // Global Chat Liquid Glass Pill at Top of Profile!
+                              LiquidGlassPill(
+                                isActive: true,
+                                padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
+                                onTap: () => showGlobalChatBottomSheet(
+                                  context: context,
+                                  globalChatService: globalChatService,
+                                  authRepo: authRepo,
+                                  animeRepo: animeRepo,
+                                  keyVault: keyVault,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      Icons.forum_rounded,
+                                      size: 16,
+                                      color: LiquidGlassColors.cyanPrism,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    const Text(
+                                      'Global Chat',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                    if (globalChatService.unreadCount > 0) ...[
+                                      const SizedBox(width: 6),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                                        decoration: BoxDecoration(
+                                          color: LiquidGlassColors.roseAlert,
+                                          borderRadius: BorderRadius.circular(99),
+                                        ),
+                                        child: Text(
+                                          '${globalChatService.unreadCount}',
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w900,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                              const Spacer(),
+
+                              // Pick Banner / Animated GIF Button
+                              LiquidGlassPill(
+                                isActive: true,
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                onTap: () async {
+                                  final ok = await authRepo.pickBannerFromGallery();
+                                  if (!ok || !context.mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      backgroundColor: LiquidGlassColors.slateSurface,
+                                      content: Text(
+                                        authRepo.isBannerGif
+                                            ? 'Banner GIF aktif & warna otomatis menyatu dengan UI!'
+                                            : 'Banner profil diperbarui & warna menyatu dengan UI!',
+                                        style: const TextStyle(
+                                          color: LiquidGlassColors.emeraldBonus,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                },
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(Icons.gif_box_rounded, size: 17, color: Colors.white),
+                                    const SizedBox(width: 5),
+                                    Text(
+                                      bannerPath == null ? 'Pasang Banner / GIF' : 'Ganti GIF',
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+
+                      // Overlapping Gallery Avatar + Name + Level Badge
+                      Positioned(
+                        left: 18,
+                        right: 18,
+                        bottom: 0,
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            // Tappable Circular Avatar (opens Gallery!)
+                            GestureDetector(
+                              onTap: () async {
+                                final ok = await authRepo.pickAvatarFromGallery();
+                                if (!ok || !context.mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    backgroundColor: LiquidGlassColors.slateSurface,
+                                    content: Text(
+                                      'Foto profil berhasil diganti dari Galeri!',
+                                      style: TextStyle(
+                                        color: LiquidGlassColors.emeraldBonus,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
+                              child: Stack(
+                                children: [
+                                  Container(
+                                    width: 88,
+                                    height: 88,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      gradient: LinearGradient(colors: [c1, c2]),
+                                      border: Border.all(
+                                        color: Colors.white.withValues(alpha: 0.78),
+                                        width: 2.2,
+                                      ),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: c1.withValues(alpha: 0.45),
+                                          blurRadius: 20,
+                                          offset: const Offset(0, 6),
+                                        ),
+                                      ],
+                                    ),
+                                    child: ClipOval(
+                                      child: avatarPath != null
+                                          ? Image.file(
+                                              File(avatarPath),
+                                              fit: BoxFit.cover,
+                                              gaplessPlayback: true,
+                                            )
+                                          : Center(
+                                              child: Text(
+                                                authRepo.effectiveInitials,
+                                                style: const TextStyle(
+                                                  color: Colors.white,
+                                                  fontSize: 30,
+                                                  fontWeight: FontWeight.w800,
+                                                ),
+                                              ),
+                                            ),
+                                    ),
+                                  ),
+                                  Positioned(
+                                    right: 0,
+                                    bottom: 0,
+                                    child: Container(
+                                      width: 28,
+                                      height: 28,
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: LiquidGlassColors.pureWhite,
+                                        border: Border.all(color: Colors.black, width: 1.5),
+                                      ),
+                                      child: const Icon(
+                                        Icons.photo_library_rounded,
+                                        size: 14,
+                                        color: LiquidGlassColors.obsidianBlack,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 14),
+
+                            Expanded(
+                              child: Padding(
+                                padding: const EdgeInsets.only(bottom: 4),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    GestureDetector(
+                                      onTap: () => _showEditNameDialog(
+                                        context,
+                                        authRepo.effectiveDisplayName,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Flexible(
+                                            child: Text(
+                                              authRepo.effectiveDisplayName,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                color: LiquidGlassColors.pureWhite,
+                                                fontSize: 21,
+                                                fontWeight: FontWeight.w800,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          const Icon(
+                                            Icons.edit_outlined,
+                                            size: 15,
+                                            color: LiquidGlassColors.pearlWhite,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Row(
+                                      children: [
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 3,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: c1.withValues(alpha: 0.35),
+                                            borderRadius: BorderRadius.circular(99),
+                                            border: Border.all(
+                                              color: Colors.white.withValues(alpha: 0.38),
+                                            ),
+                                          ),
+                                          child: Text(
+                                            'Lvl. ${levelStats.level} · ${levelStats.currentExp}/${levelStats.maxExp} EXP',
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                        ),
+                                        if (authRepo.isBannerGif) ...[
+                                          const SizedBox(width: 6),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 3,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: Colors.white.withValues(alpha: 0.18),
+                                              borderRadius: BorderRadius.circular(99),
+                                            ),
+                                            child: const Text(
+                                              'GIF',
+                                              style: TextStyle(
+                                                color: LiquidGlassColors.cyanPrism,
+                                                fontSize: 10,
+                                                fontWeight: FontWeight.w900,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+
+                            if (user != null)
+                              IconButton(
+                                onPressed: () => authRepo.signOut(),
+                                icon: const Icon(
+                                  Icons.logout_rounded,
+                                  color: LiquidGlassColors.pearlWhite,
+                                  size: 20,
+                                ),
+                                tooltip: 'Keluar Akun',
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 18, 18, 0),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // Quick Media Customize Row (Ganti Foto Galeri / Ganti Banner GIF)
+                      LiquidGlassCard(
+                        borderRadius: 22,
+                        padding: const EdgeInsets.all(14),
+                        tintColor: c1,
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: LiquidGlassPill(
+                                padding: const EdgeInsets.symmetric(vertical: 10),
+                                onTap: () => authRepo.pickAvatarFromGallery(),
+                                child: const Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(Icons.account_circle_outlined, size: 17, color: Colors.white),
+                                    SizedBox(width: 6),
+                                    Text(
+                                      'Foto Galeri',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: LiquidGlassPill(
+                                isActive: authRepo.hasCustomBanner,
+                                padding: const EdgeInsets.symmetric(vertical: 10),
+                                onTap: () => authRepo.pickBannerFromGallery(),
+                                child: const Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(Icons.gif_box_outlined, size: 17, color: Colors.white),
+                                    SizedBox(width: 6),
+                                    Text(
+                                      'Banner / GIF',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            if (authRepo.hasCustomBanner) ...[
+                              const SizedBox(width: 8),
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                tooltip: 'Reset Banner',
+                                onPressed: () => authRepo.clearBanner(),
+                                icon: const Icon(
+                                  Icons.restart_alt_rounded,
+                                  color: LiquidGlassColors.softSilver,
+                                  size: 19,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+
+                      // Stats Strip (Ditonton, Bookmark, Ep Terbuka)
+                      LiquidGlassCard(
+                        borderRadius: 22,
+                        padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 12),
+                        tintColor: c1,
+                        child: Row(
+                          children: [
+                            _MiniProfileStat(label: 'Ditonton', value: '${animeRepo.history.length}'),
+                            _MiniProfileStat(label: 'Subscribed', value: '${animeRepo.bookmarks.length}'),
+                            _MiniProfileStat(label: 'Ep Terbuka', value: '${keyVault.unlockedCount}'),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+
+                      // Sign-In Card if still Guest
+                      if (user == null) ...[
+                        _GuestAuthCard(
+                          tintColor: c1,
+                          onOpenEmailAuth: () => showAuthBottomSheet(context: context, authRepo: authRepo),
+                          onGoogleSignIn: () => _showGooglePickerSheet(context),
+                        ),
+                        const SizedBox(height: 16),
+                      ],
+
+                      // Frosted Liquid Glass Key Pass (Tinted dynamically by Banner GIF color!)
+                      _BannerTintedKeyPassCard(
+                        keys: keyVault.keys,
+                        bonusEpisodes: keyVault.totalBonusEpisodes,
+                        activeSeriesCount: keyVault.activeBonusSeriesCount,
+                        unlockedCount: keyVault.unlockedCount,
+                        bannerTint: c1,
+                      ),
+                      const SizedBox(height: 16),
+
+                      // Key Refill Tiles (1 Iklan = 5 Key, 2 Iklan = 7 Key)
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _KeyRefillTile(
+                              adLabel: '1 Iklan',
+                              keyAmount: '+5',
+                              sublabel: 'Hingga 20 Ep',
+                              accent: LiquidGlassColors.pearlWhite,
+                              tintColor: c1,
+                              onTap: () => _watchAdAndClaim(
+                                context,
+                                adCount: 1,
+                                rewardKeys: KeyVaultRepository.rewardOneAdKeys,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: _KeyRefillTile(
+                              adLabel: '2 Iklan · Combo',
+                              keyAmount: '+7',
+                              sublabel: 'Hingga 28 Ep',
+                              accent: LiquidGlassColors.amberKey,
+                              tintColor: c1,
+                              onTap: () => _watchAdAndClaim(
+                                context,
+                                adCount: 2,
+                                rewardKeys: KeyVaultRepository.rewardTwoAdsKeys,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 18),
+
+                      // Settings & Info Card
+                      LiquidGlassCard(
+                        borderRadius: 22,
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        tintColor: c1,
+                        child: Column(
+                          children: [
+                            _ProfileMenuRow(
+                              icon: Icons.verified_user_outlined,
+                              title: 'Akun',
+                              trailing: user == null
+                                  ? 'Tamu (Tap Masuk)'
+                                  : '${user.email} (${user.provider})',
+                              onTap: user == null
+                                  ? () => showAuthBottomSheet(context: context, authRepo: authRepo)
+                                  : null,
+                            ),
+                            Divider(height: 1, color: Colors.white.withValues(alpha: 0.10), indent: 52),
+                            const _ProfileMenuRow(
+                              icon: Icons.auto_awesome_outlined,
+                              title: 'Aturan Bonus Key',
+                              trailing: '1 Key → +3 Ep (1 Anime)',
+                            ),
+                            Divider(height: 1, color: Colors.white.withValues(alpha: 0.10), indent: 52),
+                            _ProfileMenuRow(
+                              icon: Icons.picture_in_picture_alt_rounded,
+                              title: 'Dynamic Island Luar APK',
+                              trailing: pipIslandService.hasOverlayPermission
+                                  ? 'Aktif'
+                                  : 'Tap Aktifkan Izin',
+                              onTap: () => pipIslandService.requestOverlayPermission(),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -243,7 +723,7 @@ class ProfileScreen extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             const Text(
-              'Pilih atau masukkan akun Google untuk menyinkronkan profil & bookmark kamu.',
+              'Sinkronkan profil, foto galeri, banner GIF, & Key Pass kamu.',
               style: TextStyle(color: LiquidGlassColors.softSilver, fontSize: 12.5),
             ),
             const SizedBox(height: 16),
@@ -305,7 +785,6 @@ class ProfileScreen extends StatelessWidget {
   }
 }
 
-/// Modal Bottom Sheet for Email & Password Login / Register.
 Future<void> showAuthBottomSheet({
   required BuildContext context,
   required AuthRepository authRepo,
@@ -485,62 +964,43 @@ class _AuthInput extends StatelessWidget {
 
 class _GuestAuthCard extends StatelessWidget {
   const _GuestAuthCard({
+    required this.tintColor,
     required this.onOpenEmailAuth,
     required this.onGoogleSignIn,
   });
 
+  final Color tintColor;
   final VoidCallback onOpenEmailAuth;
   final VoidCallback onGoogleSignIn;
 
   @override
   Widget build(BuildContext context) {
     return LiquidGlassCard(
-      borderRadius: 26,
-      padding: const EdgeInsets.all(20),
+      borderRadius: 24,
+      padding: const EdgeInsets.all(16),
+      tintColor: tintColor,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
-                width: 48,
-                height: 48,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: Colors.white.withValues(alpha: 0.1),
-                  border: Border.all(color: LiquidGlassColors.borderSpecular),
-                ),
-                child: const Icon(Icons.person_outline_rounded, color: LiquidGlassColors.pureWhite, size: 24),
-              ),
-              const SizedBox(width: 14),
-              const Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Masuk ke Akun Kamu',
-                      style: TextStyle(
-                        color: LiquidGlassColors.pureWhite,
-                        fontSize: 17.5,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    SizedBox(height: 2),
-                    Text(
-                      'Simpan riwayat tontonan, bookmark, & Key Pass',
-                      style: TextStyle(color: LiquidGlassColors.softSilver, fontSize: 12),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+          const Text(
+            'Hubungkan Akun Kamu',
+            style: TextStyle(
+              color: LiquidGlassColors.pureWhite,
+              fontSize: 15.5,
+              fontWeight: FontWeight.w800,
+            ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 3),
+          const Text(
+            'Simpan profil, foto galeri, banner GIF & Key Pass secara permanen.',
+            style: TextStyle(color: LiquidGlassColors.pearlWhite, fontSize: 12),
+          ),
+          const SizedBox(height: 12),
           Row(
             children: [
               Expanded(
                 child: SizedBox(
-                  height: 44,
+                  height: 42,
                   child: ElevatedButton.icon(
                     onPressed: onGoogleSignIn,
                     icon: const Icon(Icons.g_mobiledata_rounded, size: 24),
@@ -556,119 +1016,19 @@ class _GuestAuthCard extends StatelessWidget {
               const SizedBox(width: 10),
               Expanded(
                 child: SizedBox(
-                  height: 44,
+                  height: 42,
                   child: OutlinedButton.icon(
                     onPressed: onOpenEmailAuth,
                     icon: const Icon(Icons.mail_outline_rounded, size: 17),
                     label: const Text('Email', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13)),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: LiquidGlassColors.pureWhite,
-                      side: const BorderSide(color: LiquidGlassColors.borderSpecular),
+                      side: BorderSide(color: Colors.white.withValues(alpha: 0.35)),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                     ),
                   ),
                 ),
               ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _SignedInProfileCard extends StatelessWidget {
-  const _SignedInProfileCard({
-    required this.user,
-    required this.watchedCount,
-    required this.bookmarkCount,
-    required this.unlockedCount,
-    required this.onEditName,
-    required this.onSignOut,
-  });
-
-  final AetherUser user;
-  final int watchedCount;
-  final int bookmarkCount;
-  final int unlockedCount;
-  final VoidCallback onEditName;
-  final VoidCallback onSignOut;
-
-  @override
-  Widget build(BuildContext context) {
-    return LiquidGlassCard(
-      borderRadius: 26,
-      padding: const EdgeInsets.all(18),
-      child: Column(
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 52,
-                height: 52,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: const LinearGradient(
-                    colors: [Color(0xFF394B6A), Color(0xFF1A2233)],
-                  ),
-                  border: Border.all(color: LiquidGlassColors.borderSpecular, width: 1.2),
-                ),
-                alignment: Alignment.center,
-                child: Text(
-                  user.initials,
-                  style: const TextStyle(
-                    color: LiquidGlassColors.pureWhite,
-                    fontSize: 19,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    GestureDetector(
-                      onTap: onEditName,
-                      child: Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              user.displayName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: LiquidGlassColors.pureWhite,
-                                fontSize: 17.5,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 5),
-                          const Icon(Icons.edit_outlined, size: 14, color: LiquidGlassColors.smokySilver),
-                        ],
-                      ),
-                    ),
-                    Text(
-                      user.email,
-                      style: const TextStyle(color: LiquidGlassColors.softSilver, fontSize: 12),
-                    ),
-                  ],
-                ),
-              ),
-              IconButton(
-                onPressed: onSignOut,
-                icon: const Icon(Icons.logout_rounded, color: LiquidGlassColors.smokySilver, size: 20),
-                tooltip: 'Keluar',
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              _MiniProfileStat(label: 'Ditonton', value: '$watchedCount'),
-              _MiniProfileStat(label: 'Bookmark', value: '$bookmarkCount'),
-              _MiniProfileStat(label: 'Ep Terbuka', value: '$unlockedCount'),
             ],
           ),
         ],
@@ -692,13 +1052,14 @@ class _MiniProfileStat extends StatelessWidget {
             value,
             style: const TextStyle(
               color: LiquidGlassColors.pureWhite,
-              fontSize: 17,
+              fontSize: 18,
               fontWeight: FontWeight.w800,
             ),
           ),
+          const SizedBox(height: 2),
           Text(
             label,
-            style: const TextStyle(color: LiquidGlassColors.smokySilver, fontSize: 11),
+            style: const TextStyle(color: LiquidGlassColors.pearlWhite, fontSize: 11),
           ),
         ],
       ),
@@ -706,44 +1067,27 @@ class _MiniProfileStat extends StatelessWidget {
   }
 }
 
-/// Bespoke Brushed-Platinum Obsidian Key Pass (Replaces generic stat boxes).
-class _PlatinumKeyPassCard extends StatelessWidget {
-  const _PlatinumKeyPassCard({
+class _BannerTintedKeyPassCard extends StatelessWidget {
+  const _BannerTintedKeyPassCard({
     required this.keys,
     required this.bonusEpisodes,
     required this.activeSeriesCount,
     required this.unlockedCount,
+    required this.bannerTint,
   });
 
   final int keys;
   final int bonusEpisodes;
   final int activeSeriesCount;
   final int unlockedCount;
+  final Color bannerTint;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(22),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(28),
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            Color(0xFF1E2636),
-            Color(0xFF10141E),
-            Color(0xFF0A0D14),
-          ],
-        ),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.24), width: 1.0),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.55),
-            blurRadius: 28,
-            offset: const Offset(0, 14),
-          ),
-        ],
-      ),
+    return LiquidGlassCard(
+      borderRadius: 26,
+      padding: const EdgeInsets.all(20),
+      tintColor: bannerTint,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -751,34 +1095,31 @@ class _PlatinumKeyPassCard extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               const Text(
-                'ACCESS KEY PASS',
+                'Access Key Pass',
                 style: TextStyle(
-                  color: LiquidGlassColors.softSilver,
-                  fontSize: 11,
+                  color: LiquidGlassColors.pearlWhite,
+                  fontSize: 12,
                   fontWeight: FontWeight.w800,
-                  letterSpacing: 1.8,
                 ),
               ),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.08),
+                  color: Colors.white.withValues(alpha: 0.14),
                   borderRadius: BorderRadius.circular(99),
-                  border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
                 ),
                 child: Text(
-                  '$unlockedCount EP TERBUKA',
+                  '$unlockedCount Ep Terbuka',
                   style: const TextStyle(
-                    color: LiquidGlassColors.pearlWhite,
-                    fontSize: 10,
+                    color: LiquidGlassColors.pureWhite,
+                    fontSize: 10.5,
                     fontWeight: FontWeight.w700,
-                    letterSpacing: 0.6,
                   ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 14),
           Row(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
@@ -786,41 +1127,37 @@ class _PlatinumKeyPassCard extends StatelessWidget {
                 '$keys',
                 style: const TextStyle(
                   color: LiquidGlassColors.pureWhite,
-                  fontSize: 44,
+                  fontSize: 42,
                   fontWeight: FontWeight.w800,
                   height: 1.0,
-                  letterSpacing: -1.5,
                 ),
               ),
               const SizedBox(width: 8),
               const Padding(
-                padding: EdgeInsets.only(bottom: 7),
+                padding: EdgeInsets.only(bottom: 6),
                 child: Text(
-                  'KEYS',
+                  'Key',
                   style: TextStyle(
                     color: LiquidGlassColors.amberKey,
-                    fontSize: 13,
+                    fontSize: 14,
                     fontWeight: FontWeight.w800,
-                    letterSpacing: 1.2,
                   ),
                 ),
               ),
               const Spacer(),
-              // Bonus 3-Episode Visual Slots (3 physical pill indicators)
               Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   Text(
                     bonusEpisodes > 0
-                        ? 'BONUS AKTIF ($bonusEpisodes EP · $activeSeriesCount ANIME)'
-                        : 'BONUS 3 EP / ANIME',
+                        ? '$bonusEpisodes Bonus ($activeSeriesCount Anime)'
+                        : 'Bonus +3 Ep / Anime',
                     style: TextStyle(
                       color: bonusEpisodes > 0
                           ? LiquidGlassColors.emeraldBonus
-                          : LiquidGlassColors.smokySilver,
-                      fontSize: 10,
+                          : LiquidGlassColors.pearlWhite,
+                      fontSize: 11,
                       fontWeight: FontWeight.w800,
-                      letterSpacing: 0.8,
                     ),
                   ),
                   const SizedBox(height: 6),
@@ -835,7 +1172,7 @@ class _PlatinumKeyPassCard extends StatelessWidget {
                           borderRadius: BorderRadius.circular(99),
                           color: active
                               ? LiquidGlassColors.emeraldBonus
-                              : Colors.white.withValues(alpha: 0.12),
+                              : Colors.white.withValues(alpha: 0.18),
                         ),
                       );
                     }),
@@ -843,17 +1180,6 @@ class _PlatinumKeyPassCard extends StatelessWidget {
                 ],
               ),
             ],
-          ),
-          const SizedBox(height: 14),
-          Text(
-            bonusEpisodes > 0
-                ? 'Kamu punya $bonusEpisodes bonus episode aktif (berlaku khusus di masing-masing anime yang dibuka).'
-                : 'Setiap 1 Key dipakai membuka 1 episode, otomatis gratis 3 episode berikutnya khusus di anime tersebut.',
-            style: const TextStyle(
-              color: LiquidGlassColors.softSilver,
-              fontSize: 12,
-              height: 1.4,
-            ),
           ),
         ],
       ),
@@ -867,6 +1193,7 @@ class _KeyRefillTile extends StatelessWidget {
     required this.keyAmount,
     required this.sublabel,
     required this.accent,
+    required this.tintColor,
     required this.onTap,
   });
 
@@ -874,13 +1201,15 @@ class _KeyRefillTile extends StatelessWidget {
   final String keyAmount;
   final String sublabel;
   final Color accent;
+  final Color tintColor;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     return LiquidGlassCard(
       borderRadius: 22,
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(15),
+      tintColor: tintColor,
       onTap: onTap,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -888,13 +1217,12 @@ class _KeyRefillTile extends StatelessWidget {
           Text(
             adLabel,
             style: const TextStyle(
-              color: LiquidGlassColors.smokySilver,
-              fontSize: 10,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 1.0,
+              color: LiquidGlassColors.pearlWhite,
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
             ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           Row(
             crossAxisAlignment: CrossAxisAlignment.baseline,
             textBaseline: TextBaseline.alphabetic,
@@ -903,7 +1231,7 @@ class _KeyRefillTile extends StatelessWidget {
                 keyAmount,
                 style: TextStyle(
                   color: accent,
-                  fontSize: 28,
+                  fontSize: 27,
                   fontWeight: FontWeight.w800,
                 ),
               ),
@@ -911,24 +1239,23 @@ class _KeyRefillTile extends StatelessWidget {
               const Text(
                 'Key',
                 style: TextStyle(
-                  color: LiquidGlassColors.pearlWhite,
-                  fontSize: 13.5,
+                  color: LiquidGlassColors.pureWhite,
+                  fontSize: 13,
                   fontWeight: FontWeight.w700,
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 2),
           Text(
             sublabel,
-            style: const TextStyle(color: LiquidGlassColors.softSilver, fontSize: 11.5),
+            style: const TextStyle(color: LiquidGlassColors.pearlWhite, fontSize: 11.5),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           Container(
             width: double.infinity,
             padding: const EdgeInsets.symmetric(vertical: 8),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.12),
+              color: Colors.white.withValues(alpha: 0.18),
               borderRadius: BorderRadius.circular(12),
             ),
             alignment: Alignment.center,
@@ -964,11 +1291,11 @@ class _ProfileMenuRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return ListTile(
       onTap: onTap,
-      leading: Icon(icon, color: LiquidGlassColors.softSilver, size: 20),
+      leading: Icon(icon, color: LiquidGlassColors.pearlWhite, size: 20),
       title: Text(
         title,
         style: const TextStyle(
-          color: LiquidGlassColors.pearlWhite,
+          color: LiquidGlassColors.pureWhite,
           fontSize: 13.5,
           fontWeight: FontWeight.w600,
         ),
@@ -976,8 +1303,8 @@ class _ProfileMenuRow extends StatelessWidget {
       trailing: Text(
         trailing,
         style: const TextStyle(
-          color: LiquidGlassColors.smokySilver,
-          fontSize: 12,
+          color: LiquidGlassColors.pearlWhite,
+          fontSize: 11.5,
           fontWeight: FontWeight.w600,
         ),
       ),

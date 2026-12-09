@@ -5,6 +5,7 @@ import '../../../../data/repositories/anime_repository.dart';
 import '../../../../data/repositories/auth_repository.dart';
 import '../../../../data/repositories/key_vault_repository.dart';
 import '../../../../data/services/active_playback_manager.dart';
+import '../../../../data/services/global_chat_service.dart';
 import '../../../../data/services/offline_download_service.dart';
 import '../../../../data/services/watch_party_service.dart';
 import '../../../../domain/models/anime_models.dart';
@@ -20,6 +21,7 @@ class LibraryScreen extends StatelessWidget {
     required this.playbackManager,
     required this.downloadService,
     required this.watchPartyService,
+    this.globalChatService,
     this.authRepo,
   });
 
@@ -28,6 +30,7 @@ class LibraryScreen extends StatelessWidget {
   final ActivePlaybackManager playbackManager;
   final OfflineDownloadService downloadService;
   final WatchPartyService watchPartyService;
+  final GlobalChatService? globalChatService;
   final AuthRepository? authRepo;
 
   void _openDetail(BuildContext context, AnimeSeries series) {
@@ -40,6 +43,7 @@ class LibraryScreen extends StatelessWidget {
           playbackManager: playbackManager,
           downloadService: downloadService,
           watchPartyService: watchPartyService,
+          globalChatService: globalChatService,
           authRepo: authRepo,
         ),
       ),
